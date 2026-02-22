@@ -1,107 +1,111 @@
+
 #!/usr/bin/env python3
 """
 AudioMemoToMIDI - Backend Analysis Script
-Usage: python analyze.py <input_audio_file> <output_midi_file>
+Usage: python analyze.py <input> <output.mid> [--bpm 120] [--quantize 4]
 
-Dependencies (install once):
-    pip install basic-pitch librosa music21 mido numpy
+--bpm       override auto-detected BPM with a fixed value
+--quantize  grid divisor: 1=quarter, 2=eighth, 4=sixteenth, 8=thirtysecond
 """
 
-import sys
-import json
-import os
-import tempfile
-import argparse
+import sys, json, os, tempfile, argparse, warnings
+warnings.filterwarnings("ignore")  # suppress all Python warnings (TF version etc)
+
+# Suppress TensorFlow logs before import
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+os.environ["PYTHONWARNINGS"] = "ignore"
+
+import logging
+logging.getLogger("absl").setLevel(logging.ERROR)
+logging.getLogger("tensorflow").setLevel(logging.ERROR)
+
 import numpy as np
 
-# ── Tuning knobs ────────────────────────────────────────────────────────────
-MINIMUM_NOTE_LENGTH_MS  = 120    # ignore notes shorter than this (ms)
-NOTE_MERGE_GAP_MS       = 80     # merge same-pitch notes closer than this (ms)
-ONSET_THRESHOLD         = 0.4    # lower = more notes detected (0.0–1.0)
-FRAME_THRESHOLD         = 0.25   # lower = longer sustained notes (0.0–1.0)
-QUANTIZE_GRID           = 8      # 4=16th notes, 8=8th notes, 16=quarter notes
-# ────────────────────────────────────────────────────────────────────────────
+class NumpyEncoder(json.JSONEncoder):
+    """Converts numpy int64/float64 to native Python types for JSON serialization."""
+    def default(self, obj):
+        if isinstance(obj, np.integer): return int(obj)
+        if isinstance(obj, np.floating): return float(obj)
+        if isinstance(obj, np.ndarray): return obj.tolist()
+        return super().default(obj)
+
+MINIMUM_NOTE_LENGTH_MS = 120
+NOTE_MERGE_GAP_MS      = 80
+ONSET_THRESHOLD        = 0.4
+FRAME_THRESHOLD        = 0.25
+TICKS_PER_BEAT         = 480
 
 def merge_notes(notes, gap_ms=80):
-    """
-    Merge consecutive notes of the same pitch that are closer than gap_ms apart.
-    notes: list of (start_sec, end_sec, pitch, velocity)
-    Returns merged list.
-    """
     if not notes:
         return notes
-
-    # Sort by start time
     notes = sorted(notes, key=lambda n: n[0])
     gap_sec = gap_ms / 1000.0
     merged = [list(notes[0])]
-
     for start, end, pitch, velocity in notes[1:]:
         prev = merged[-1]
-        # Same pitch and gap is small enough → extend previous note
         if pitch == prev[2] and (start - prev[1]) <= gap_sec:
-            prev[1] = max(prev[1], end)   # extend end time
-            prev[3] = max(prev[3], velocity)  # keep loudest velocity
+            prev[1] = max(prev[1], end)
+            prev[3] = max(prev[3], velocity)
         else:
             merged.append([start, end, pitch, velocity])
-
     return [tuple(n) for n in merged]
 
-
-def analyze_audio(input_path: str, output_midi_path: str):
+def analyze_audio(input_path, output_midi_path, manual_bpm=None, quantize_divisor=2):
     results = {}
 
-    # ── 1. PITCH DETECTION via Basic Pitch ─────────────────────────────────
+    # ── 1. PITCH DETECTION ─────────────────────────────────────────────────
     print("🎵 Running pitch detection (Basic Pitch)...", flush=True)
     try:
         from basic_pitch.inference import predict
         from basic_pitch import ICASSP_2022_MODEL_PATH
 
-        model_output, midi_data, note_events = predict(
+        _, midi_data, _ = predict(
             input_path,
             ICASSP_2022_MODEL_PATH,
             onset_threshold=ONSET_THRESHOLD,
             frame_threshold=FRAME_THRESHOLD,
             minimum_note_length=MINIMUM_NOTE_LENGTH_MS,
-            minimum_frequency=32.7,       # C1
-            maximum_frequency=2093.0,     # C7
+            minimum_frequency=32.7,
+            maximum_frequency=2093.0,
             multiple_pitch_bends=False,
-            melodia_trick=True,           # improves melody continuity for humming
+            melodia_trick=True,
         )
-
         raw_notes = [(n.start, n.end, n.pitch, n.velocity)
-                     for inst in midi_data.instruments
-                     for n in inst.notes]
-
-        # Merge fragmented sustained notes
+                     for inst in midi_data.instruments for n in inst.notes]
         notes_detected = merge_notes(raw_notes, gap_ms=NOTE_MERGE_GAP_MS)
         print(f"  Raw notes: {len(raw_notes)} → After merge: {len(notes_detected)}", flush=True)
         results["pitch_method"] = "basic_pitch"
-
     except Exception as e:
         print(f"  ⚠️  Basic Pitch failed ({e}), falling back to librosa...", flush=True)
         midi_data = None
         notes_detected = None
         results["pitch_method"] = "librosa_fallback"
 
-    # ── 2. TEMPO / BPM DETECTION ───────────────────────────────────────────
-    print("🥁 Detecting BPM and rhythm...", flush=True)
+    # ── 2. BPM ─────────────────────────────────────────────────────────────
+    print("🥁 Detecting BPM...", flush=True)
     import librosa
-
     y, sr = librosa.load(input_path, sr=None, mono=True)
-    tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr, units='frames')
-    bpm = float(np.round(tempo, 1))
-    beat_times = librosa.frames_to_time(beat_frames, sr=sr)
-    onset_frames = librosa.onset.onset_detect(y=y, sr=sr, units='frames')
-    onset_times = librosa.frames_to_time(onset_frames, sr=sr)
+
+    if manual_bpm:
+        bpm = float(round(manual_bpm))
+        print(f"  ✅ BPM (manual): {bpm}", flush=True)
+    else:
+        tempo, _ = librosa.beat.beat_track(y=y, sr=sr, units='frames')
+        bpm = float(round(float(tempo)))
+        print(f"  ✅ BPM (auto): {bpm}", flush=True)
+
     results["bpm"] = bpm
-    print(f"  ✅ BPM: {bpm}", flush=True)
+
+    beat_frames = librosa.beat.beat_track(y=y, sr=sr, units='frames')[1]
+    beat_times  = librosa.frames_to_time(beat_frames, sr=sr)
+    onset_frames = librosa.onset.onset_detect(y=y, sr=sr, units='frames')
+    onset_times  = librosa.frames_to_time(onset_frames, sr=sr)
 
     # ── 3. TIME SIGNATURE ──────────────────────────────────────────────────
     print("📐 Inferring time signature...", flush=True)
     time_sig = infer_time_signature(beat_times, onset_times)
     results["time_signature"] = time_sig
-    print(f"  ✅ Time Signature: {time_sig['numerator']}/{time_sig['denominator']}", flush=True)
+    print(f"  ✅ {time_sig['numerator']}/{time_sig['denominator']}", flush=True)
 
     # ── 4. KEY SIGNATURE ───────────────────────────────────────────────────
     print("🎼 Detecting key signature...", flush=True)
@@ -114,43 +118,34 @@ def analyze_audio(input_path: str, output_midi_path: str):
             score = converter.parse(tmp_path)
             os.unlink(tmp_path)
             key = score.analyze('key')
-            key_name = str(key.tonic.name)
-            key_mode = key.mode
+            key_name, key_mode = str(key.tonic.name), key.mode
         else:
             key_name, key_mode = chromagram_key_detect(y, sr)
     except Exception as e:
-        print(f"  ⚠️  music21 failed ({e}), using chromagram...", flush=True)
+        print(f"  ⚠️  music21 failed ({e})", flush=True)
         key_name, key_mode = chromagram_key_detect(y, sr)
 
     results["key"] = {"name": key_name, "mode": key_mode}
     print(f"  ✅ Key: {key_name} {key_mode}", flush=True)
 
-    # ── 5. BUILD FINAL MIDI ─────────────────────────────────────────────────
+    # ── 5. BUILD MIDI ──────────────────────────────────────────────────────
     print("💾 Writing MIDI file...", flush=True)
     import mido
     from mido import MidiFile, MidiTrack, Message, MetaMessage
 
-    mid = MidiFile(type=1, ticks_per_beat=480)
-    ticks_per_beat = 480
+    mid = MidiFile(type=1, ticks_per_beat=TICKS_PER_BEAT)
+    grid = TICKS_PER_BEAT // quantize_divisor
 
     # Meta track
     meta_track = MidiTrack()
     mid.tracks.append(meta_track)
     us_per_beat = int(60_000_000 / bpm)
     meta_track.append(MetaMessage('set_tempo', tempo=us_per_beat, time=0))
-    meta_track.append(MetaMessage(
-        'time_signature',
-        numerator=time_sig['numerator'],
-        denominator=time_sig['denominator'],
-        clocks_per_click=24,
-        notated_32nd_notes_per_beat=8,
-        time=0
-    ))
-    meta_track.append(MetaMessage(
-        'key_signature',
-        key=f"{key_name}{'m' if key_mode == 'minor' else ''}",
-        time=0
-    ))
+    meta_track.append(MetaMessage('time_signature',
+        numerator=time_sig['numerator'], denominator=time_sig['denominator'],
+        clocks_per_click=24, notated_32nd_notes_per_beat=8, time=0))
+    meta_track.append(MetaMessage('key_signature',
+        key=f"{key_name}{'m' if key_mode == 'minor' else ''}", time=0))
     meta_track.append(MetaMessage('track_name', name='Metadata', time=0))
     meta_track.append(MetaMessage('end_of_track', time=0))
 
@@ -159,113 +154,102 @@ def analyze_audio(input_path: str, output_midi_path: str):
     mid.tracks.append(note_track)
     note_track.append(MetaMessage('track_name', name='Melody', time=0))
 
+    midi_notes_out = []   # for JSON output to Swift
+
     if notes_detected:
-        grid = ticks_per_beat // QUANTIZE_GRID
         events = []
-
         for (start, end, pitch, velocity) in notes_detected:
-            start_tick = int(start * bpm / 60.0 * ticks_per_beat)
-            end_tick   = int(end   * bpm / 60.0 * ticks_per_beat)
-
-            # Snap to grid
-            start_tick = round(start_tick / grid) * grid
-            end_tick   = round(end_tick   / grid) * grid
-
-            # Ensure minimum duration of one grid unit
+            start_tick = round(start * bpm / 60.0 * TICKS_PER_BEAT / grid) * grid
+            end_tick   = round(end   * bpm / 60.0 * TICKS_PER_BEAT / grid) * grid
             if end_tick <= start_tick:
                 end_tick = start_tick + grid
-
-            events.append(('note_on',  start_tick, pitch, min(int(velocity), 100)))
+            vel = min(int(velocity), 100)
+            events.append(('note_on',  start_tick, pitch, vel))
             events.append(('note_off', end_tick,   pitch, 0))
+            midi_notes_out.append({
+                "pitch": pitch,
+                "start_tick": start_tick,
+                "end_tick": end_tick,
+                "velocity": vel
+            })
 
-        # Sort: by tick, note_off before note_on at same tick
         events.sort(key=lambda x: (x[1], 0 if x[0] == 'note_off' else 1))
-
         current_tick = 0
         for (etype, tick, pitch, vel) in events:
-            delta = tick - current_tick
-            note_track.append(Message(etype, note=pitch, velocity=vel, time=max(0, delta)))
+            note_track.append(Message(etype, note=pitch, velocity=vel,
+                                      time=max(0, tick - current_tick)))
             current_tick = tick
-
     else:
-        # Librosa fallback
+        # librosa fallback
         pitches, magnitudes = librosa.piptrack(y=y, sr=sr)
         hop = 512
-        prev_pitch = None
-        prev_tick = 0
+        prev_pitch, prev_tick = None, 0
         for frame_idx in range(pitches.shape[1]):
             freq_idx = magnitudes[:, frame_idx].argmax()
             freq = pitches[freq_idx, frame_idx]
             if freq > 0:
-                midi_pitch = int(np.round(librosa.hz_to_midi(freq)))
-                midi_pitch = max(0, min(127, midi_pitch))
-                time_sec = frame_idx * hop / sr
-                tick = int(time_sec * bpm / 60.0 * ticks_per_beat)
-                if midi_pitch != prev_pitch:
+                mp = int(np.round(librosa.hz_to_midi(freq)))
+                mp = max(0, min(127, mp))
+                tick = round(frame_idx * hop / sr * bpm / 60.0 * TICKS_PER_BEAT / grid) * grid
+                if mp != prev_pitch:
                     if prev_pitch is not None:
-                        note_track.append(Message('note_off', note=prev_pitch,
-                                                  velocity=0, time=max(0, tick - prev_tick)))
-                    note_track.append(Message('note_on', note=midi_pitch, velocity=80, time=0))
-                    prev_pitch = midi_pitch
-                    prev_tick = tick
+                        note_track.append(Message('note_off', note=prev_pitch, velocity=0,
+                                                  time=max(0, tick - prev_tick)))
+                        midi_notes_out.append({"pitch": prev_pitch, "start_tick": prev_tick,
+                                               "end_tick": tick, "velocity": 80})
+                    note_track.append(Message('note_on', note=mp, velocity=80, time=0))
+                    prev_pitch, prev_tick = mp, tick
         if prev_pitch is not None:
-            note_track.append(Message('note_off', note=prev_pitch, velocity=0, time=ticks_per_beat))
+            note_track.append(Message('note_off', note=prev_pitch, velocity=0, time=TICKS_PER_BEAT))
 
     note_track.append(MetaMessage('end_of_track', time=0))
-
     mid.save(output_midi_path)
-    results["output"] = output_midi_path
-    print(f"  ✅ Saved to: {output_midi_path}", flush=True)
+
+    results["output"]       = output_midi_path
+    results["notes"]        = midi_notes_out
+    results["ticks_per_beat"] = TICKS_PER_BEAT
+    print(f"  ✅ Saved: {output_midi_path} ({len(midi_notes_out)} notes)", flush=True)
     return results
 
 
 def infer_time_signature(beat_times, onset_times):
     if len(beat_times) < 4:
         return {"numerator": 4, "denominator": 4}
-    beats_3 = 0
-    beats_4 = 0
-    for i in range(len(beat_times) - 1):
-        onsets_in_beat = np.sum(
-            (onset_times >= beat_times[i]) & (onset_times < beat_times[i + 1])
-        )
-        beats_3 += 1 if onsets_in_beat == 3 else 0
-        beats_4 += 1 if onsets_in_beat == 4 else 0
+    beats_3 = sum(1 for i in range(len(beat_times)-1)
+                  if np.sum((onset_times >= beat_times[i]) & (onset_times < beat_times[i+1])) == 3)
+    beats_4 = sum(1 for i in range(len(beat_times)-1)
+                  if np.sum((onset_times >= beat_times[i]) & (onset_times < beat_times[i+1])) == 4)
     return {"numerator": 3 if beats_3 > beats_4 else 4, "denominator": 4}
 
 
 def chromagram_key_detect(y, sr):
     import librosa
-    chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
-    chroma_mean = chroma.mean(axis=1)
-    major_profile = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
-                               2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
-    minor_profile = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53,
-                               2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
-    note_names = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
-    best_score = -np.inf
-    best_key, best_mode = 'C', 'major'
+    chroma = librosa.feature.chroma_cqt(y=y, sr=sr).mean(axis=1)
+    major = np.array([6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88])
+    minor = np.array([6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17])
+    names = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B']
+    best, key, mode = -np.inf, 'C', 'major'
     for i in range(12):
-        rotated = np.roll(chroma_mean, -i)
-        maj_score = np.corrcoef(rotated, major_profile)[0, 1]
-        min_score = np.corrcoef(rotated, minor_profile)[0, 1]
-        if maj_score > best_score:
-            best_score, best_key, best_mode = maj_score, note_names[i], 'major'
-        if min_score > best_score:
-            best_score, best_key, best_mode = min_score, note_names[i], 'minor'
-    return best_key, best_mode
+        r = np.roll(chroma, -i)
+        if (s := np.corrcoef(r, major)[0,1]) > best: best, key, mode = s, names[i], 'major'
+        if (s := np.corrcoef(r, minor)[0,1]) > best: best, key, mode = s, names[i], 'minor'
+    return key, mode
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Convert audio memo to MIDI")
-    parser.add_argument("input",  help="Input audio file (wav, mp3, m4a, aiff)")
-    parser.add_argument("output", help="Output MIDI file path")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("input")
+    parser.add_argument("output")
+    parser.add_argument("--bpm",      type=float, default=None)
+    parser.add_argument("--quantize", type=int,   default=2)
     args = parser.parse_args()
 
     if not os.path.exists(args.input):
         print(f"❌ File not found: {args.input}")
         sys.exit(1)
 
-    results = analyze_audio(args.input, args.output)
+    results = analyze_audio(args.input, args.output,
+                             manual_bpm=args.bpm,
+                             quantize_divisor=args.quantize)
     print("\n📊 RESULTS JSON:")
-    print(json.dumps(results, indent=2))
-
+    print(json.dumps(results, indent=2, cls=NumpyEncoder))

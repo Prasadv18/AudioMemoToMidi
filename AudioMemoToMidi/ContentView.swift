@@ -1,26 +1,7 @@
 import SwiftUI
+import Combine
 import AVFoundation
 import UniformTypeIdentifiers
-import Combine
-// MARK: - Data Models
-
-struct AnalysisResult: Identifiable {
-    let id = UUID()
-    let bpm: Double
-    let key: String
-    let mode: String
-    let timeSignature: String
-    let outputPath: String
-    let pitchMethod: String
-}
-
-enum AppState {
-    case idle
-    case recording
-    case analyzing
-    case done(AnalysisResult)
-    case error(String)
-}
 
 // MARK: - Main View
 
@@ -29,7 +10,6 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            // Background
             LinearGradient(
                 colors: [Color(hex: "0D0D0F"), Color(hex: "111318")],
                 startPoint: .topLeading,
@@ -39,11 +19,10 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 HeaderView()
-                    .padding(.top, 40)
+                    .padding(.top, 28)
 
                 Spacer()
 
-                // Center content changes with state
                 Group {
                     switch viewModel.state {
                     case .idle:
@@ -52,7 +31,7 @@ struct ContentView: View {
                         RecordingView(viewModel: viewModel)
                     case .analyzing:
                         AnalyzingView(progress: viewModel.analysisProgress,
-                                     status: viewModel.statusMessage)
+                                      status: viewModel.statusMessage)
                     case .done(let result):
                         ResultView(result: result, viewModel: viewModel)
                     case .error(let msg):
@@ -64,24 +43,19 @@ struct ContentView: View {
                 Spacer()
 
                 FooterView()
-                    .padding(.bottom, 30)
+                    .padding(.bottom, 24)
             }
-            .padding(.horizontal, 40)
+            .padding(.horizontal, 32)
         }
-        .frame(minWidth: 600, idealWidth: 680, maxWidth: 800,
-               minHeight: 520, idealHeight: 580, maxHeight: 700)
+        .frame(minWidth: 900, idealWidth: 1000, maxWidth: 1200,
+               minHeight: 640, idealHeight: 720, maxHeight: 900)
         .onDrop(of: [.audio, .fileURL], isTargeted: $viewModel.isDragTargeted) { providers in
             viewModel.handleDrop(providers: providers)
             return true
         }
         .overlay(
             RoundedRectangle(cornerRadius: 0)
-                .stroke(
-                    viewModel.isDragTargeted
-                        ? Color(hex: "5E6AD2").opacity(0.8)
-                        : Color.clear,
-                    lineWidth: 3
-                )
+                .stroke(viewModel.isDragTargeted ? Color(hex: "5E6AD2").opacity(0.8) : Color.clear, lineWidth: 3)
                 .animation(.easeInOut(duration: 0.2), value: viewModel.isDragTargeted)
         )
     }
@@ -91,21 +65,19 @@ struct ContentView: View {
 
 struct HeaderView: View {
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 5) {
             HStack(spacing: 10) {
                 Image(systemName: "waveform.and.mic")
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(
-                        LinearGradient(colors: [Color(hex: "5E6AD2"), Color(hex: "9B7FE8")],
-                                       startPoint: .leading, endPoint: .trailing)
-                    )
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundStyle(LinearGradient(colors: [Color(hex: "5E6AD2"), Color(hex: "9B7FE8")],
+                                                   startPoint: .leading, endPoint: .trailing))
                 Text("MEMO TO MIDI")
-                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                    .font(.system(size: 20, weight: .bold, design: .monospaced))
                     .tracking(4)
                     .foregroundColor(.white)
             }
             Text("Hum it. Tap it. Get MIDI.")
-                .font(.system(size: 12, weight: .regular))
+                .font(.system(size: 11, weight: .regular))
                 .tracking(1.5)
                 .foregroundColor(Color(hex: "6B7280"))
         }
@@ -116,37 +88,90 @@ struct HeaderView: View {
 
 struct IdleView: View {
     @ObservedObject var viewModel: AudioMemoViewModel
-    @State private var isHoveringRecord = false
-    @State private var isHoveringFile = false
 
     var body: some View {
-        VStack(spacing: 32) {
-            // Drop zone / main CTA
+        VStack(spacing: 24) {
+            // Settings row
+            HStack(spacing: 20) {
+                // Quantize picker
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("QUANTIZE")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                    Picker("", selection: $viewModel.quantizeGrid) {
+                        ForEach(QuantizeGrid.allCases, id: \.self) { g in
+                            Text(g.rawValue).tag(g)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 220)
+                }
+
+                Spacer()
+
+                // Manual BPM override
+                VStack(alignment: .trailing, spacing: 5) {
+                    Text("MANUAL BPM")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: $viewModel.useManualBPM)
+                            .toggleStyle(.switch)
+                            .scaleEffect(0.7)
+                        if viewModel.useManualBPM {
+                            HStack(spacing: 6) {
+                                Button(action: { viewModel.manualBPM = max(40, viewModel.manualBPM - 1) }) {
+                                    Image(systemName: "minus")
+                                        .font(.system(size: 10))
+                                        .frame(width: 22, height: 22)
+                                        .background(Color(hex: "1F2130"))
+                                        .cornerRadius(5)
+                                        .foregroundColor(.white)
+                                }
+                                .buttonStyle(.plain)
+                                Text("\(viewModel.manualBPM)")
+                                    .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white)
+                                    .frame(minWidth: 36)
+                                Button(action: { viewModel.manualBPM = min(240, viewModel.manualBPM + 1) }) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 10))
+                                        .frame(width: 22, height: 22)
+                                        .background(Color(hex: "1F2130"))
+                                        .cornerRadius(5)
+                                        .foregroundColor(.white)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+
+            // Drop zone
             ZStack {
-                RoundedRectangle(cornerRadius: 20)
+                RoundedRectangle(cornerRadius: 16)
                     .fill(Color(hex: "1A1B23"))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 20)
+                        RoundedRectangle(cornerRadius: 16)
                             .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color(hex: "2A2B38"), Color(hex: "3A3B4E")],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
+                                LinearGradient(colors: [Color(hex: "2A2B38"), Color(hex: "3A3B4E")],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing),
                                 lineWidth: 1
                             )
                     )
-                    .frame(width: 380, height: 180)
+                    .frame(height: 140)
 
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     Image(systemName: "arrow.down.doc")
-                        .font(.system(size: 32, weight: .ultraLight))
+                        .font(.system(size: 28, weight: .ultraLight))
                         .foregroundColor(Color(hex: "4B5563"))
-
                     Text("Drop an audio file here")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundColor(Color(hex: "6B7280"))
-
                     Text("WAV · MP3 · M4A · AIFF")
                         .font(.system(size: 10, weight: .regular, design: .monospaced))
                         .tracking(2)
@@ -154,61 +179,89 @@ struct IdleView: View {
                 }
             }
 
-            HStack(spacing: 16) {
-                // Record button
+            // Action buttons
+            HStack(spacing: 14) {
+                // Record
                 Button(action: { viewModel.startRecording() }) {
                     HStack(spacing: 8) {
-                        Circle()
-                            .fill(Color(hex: "EF4444"))
-                            .frame(width: 8, height: 8)
+                        Circle().fill(Color(hex: "EF4444")).frame(width: 8, height: 8)
                         Text("Record")
                             .font(.system(size: 13, weight: .semibold))
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .background(
-                        isHoveringRecord
-                            ? Color(hex: "2A1F1F")
-                            : Color(hex: "1E1B1B")
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(Color(hex: "3D2424"), lineWidth: 1)
-                    )
-                    .cornerRadius(10)
-                    .foregroundColor(.white)
+                    .padding(.horizontal, 22).padding(.vertical, 11)
+                    .background(Color(hex: "1E1B1B"))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(hex: "3D2424"), lineWidth: 1))
+                    .cornerRadius(9).foregroundColor(.white)
                 }
                 .buttonStyle(.plain)
-                .onHover { isHoveringRecord = $0 }
 
-                Text("or")
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(hex: "4B5563"))
+                Text("or").font(.system(size: 11)).foregroundColor(Color(hex: "4B5563"))
 
-                // Open file button
+                // Open file
                 Button(action: { viewModel.openFilePicker() }) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 11))
-                        Text("Open File")
-                            .font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 7) {
+                        Image(systemName: "folder").font(.system(size: 11))
+                        Text("Open File").font(.system(size: 13, weight: .semibold))
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .background(
-                        isHoveringFile
-                            ? Color(hex: "1E1F2E")
-                            : Color(hex: "191A28")
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(Color(hex: "2D2E45"), lineWidth: 1)
-                    )
-                    .cornerRadius(10)
-                    .foregroundColor(.white)
+                    .padding(.horizontal, 22).padding(.vertical, 11)
+                    .background(Color(hex: "191A28"))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(hex: "2D2E45"), lineWidth: 1))
+                    .cornerRadius(9).foregroundColor(.white)
                 }
                 .buttonStyle(.plain)
-                .onHover { isHoveringFile = $0 }
+
+                Spacer()
+
+                // Tap Tempo
+                TapTempoButton(viewModel: viewModel)
+            }
+        }
+    }
+}
+
+// MARK: - Tap Tempo Button
+
+struct TapTempoButton: View {
+    @ObservedObject var viewModel: AudioMemoViewModel
+    @State private var flash = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Button(action: {
+                viewModel.registerTap()
+                flash = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { flash = false }
+            }) {
+                VStack(spacing: 3) {
+                    Text("TAP")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .tracking(2)
+                    Text("TEMPO")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .tracking(2)
+                    if viewModel.useManualBPM && viewModel.manualBPM > 0 {
+                        Text("\(viewModel.manualBPM) BPM")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundColor(Color(hex: "9B7FE8"))
+                    }
+                }
+                .frame(width: 76, height: 56)
+                .background(flash ? Color(hex: "2A2545") : Color(hex: "191A28"))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .strokeBorder(flash ? Color(hex: "9B7FE8") : Color(hex: "2D2E45"), lineWidth: 1)
+                )
+                .cornerRadius(9)
+                .foregroundColor(flash ? Color(hex: "9B7FE8") : Color(hex: "9CA3AF"))
+                .animation(.easeOut(duration: 0.1), value: flash)
+            }
+            .buttonStyle(.plain)
+
+            if viewModel.tapTimes.count > 1 {
+                Button("Reset") { viewModel.resetTap() }
+                    .font(.system(size: 9))
+                    .foregroundColor(Color(hex: "4B5563"))
+                    .buttonStyle(.plain)
             }
         }
     }
@@ -228,62 +281,39 @@ struct RecordingView: View {
     }
 
     var body: some View {
-        VStack(spacing: 36) {
-            // Pulsing record indicator
+        VStack(spacing: 32) {
             ZStack {
                 Circle()
                     .fill(Color(hex: "EF4444").opacity(0.1))
-                    .frame(width: 120, height: 120)
+                    .frame(width: 110, height: 110)
                     .scaleEffect(pulseScale)
-                    .animation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true),
-                               value: pulseScale)
-
-                Circle()
-                    .fill(Color(hex: "EF4444").opacity(0.2))
-                    .frame(width: 90, height: 90)
-
-                Circle()
-                    .fill(Color(hex: "EF4444"))
-                    .frame(width: 64, height: 64)
-
-                Image(systemName: "waveform")
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundColor(.white)
+                    .animation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: pulseScale)
+                Circle().fill(Color(hex: "EF4444").opacity(0.2)).frame(width: 84, height: 84)
+                Circle().fill(Color(hex: "EF4444")).frame(width: 60, height: 60)
+                Image(systemName: "waveform").font(.system(size: 20, weight: .light)).foregroundColor(.white)
             }
             .onAppear { pulseScale = 1.15 }
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 Text("Recording...")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
-
+                    .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                 Text(formattedTime)
-                    .font(.system(size: 28, weight: .thin, design: .monospaced))
+                    .font(.system(size: 26, weight: .thin, design: .monospaced))
                     .foregroundColor(Color(hex: "EF4444"))
                     .onReceive(timer) { _ in elapsed += 0.1 }
-
                 Text("Hum your melody or tap your rhythm")
-                    .font(.system(size: 12))
-                    .foregroundColor(Color(hex: "6B7280"))
+                    .font(.system(size: 12)).foregroundColor(Color(hex: "6B7280"))
             }
 
             Button(action: { viewModel.stopRecording() }) {
                 HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(.white)
-                        .frame(width: 10, height: 10)
-                    Text("Stop & Convert")
-                        .font(.system(size: 13, weight: .semibold))
+                    RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 9, height: 9)
+                    Text("Stop & Convert").font(.system(size: 13, weight: .semibold))
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 13)
+                .padding(.horizontal, 26).padding(.vertical, 12)
                 .background(Color(hex: "1E1B1B"))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Color(hex: "EF4444").opacity(0.4), lineWidth: 1)
-                )
-                .cornerRadius(10)
-                .foregroundColor(.white)
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(hex: "EF4444").opacity(0.4), lineWidth: 1))
+                .cornerRadius(10).foregroundColor(.white)
             }
             .buttonStyle(.plain)
         }
@@ -297,41 +327,26 @@ struct AnalyzingView: View {
     let status: String
 
     var body: some View {
-        VStack(spacing: 28) {
-            // Animated waveform bars
+        VStack(spacing: 24) {
             HStack(alignment: .center, spacing: 4) {
-                ForEach(0..<12, id: \.self) { i in
-                    WaveformBar(index: i)
-                }
+                ForEach(0..<12, id: \.self) { i in WaveformBar(index: i) }
             }
-            .frame(height: 60)
-
-            VStack(spacing: 12) {
+            .frame(height: 56)
+            VStack(spacing: 10) {
                 Text(status)
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundColor(Color(hex: "9CA3AF"))
-                    .animation(.none)
-
-                // Progress bar
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 2).fill(Color(hex: "1F2937")).frame(height: 3)
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(Color(hex: "1F2937"))
-                            .frame(height: 3)
-
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color(hex: "5E6AD2"), Color(hex: "9B7FE8")],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
+                            .fill(LinearGradient(colors: [Color(hex: "5E6AD2"), Color(hex: "9B7FE8")],
+                                                 startPoint: .leading, endPoint: .trailing))
                             .frame(width: geo.size.width * progress, height: 3)
                             .animation(.easeInOut(duration: 0.4), value: progress)
                     }
                 }
-                .frame(width: 280, height: 3)
+                .frame(width: 260, height: 3)
             }
         }
     }
@@ -340,151 +355,308 @@ struct AnalyzingView: View {
 struct WaveformBar: View {
     let index: Int
     @State private var height: CGFloat = 8
-
     var body: some View {
         RoundedRectangle(cornerRadius: 2)
-            .fill(
-                LinearGradient(
-                    colors: [Color(hex: "5E6AD2"), Color(hex: "9B7FE8")],
-                    startPoint: .bottom,
-                    endPoint: .top
-                )
-            )
+            .fill(LinearGradient(colors: [Color(hex: "5E6AD2"), Color(hex: "9B7FE8")],
+                                 startPoint: .bottom, endPoint: .top))
             .frame(width: 4, height: height)
             .onAppear {
-                let delay = Double(index) * 0.07
-                withAnimation(
-                    .easeInOut(duration: 0.5 + Double(index) * 0.05)
-                    .repeatForever(autoreverses: true)
-                    .delay(delay)
-                ) {
-                    height = CGFloat.random(in: 12...55)
+                withAnimation(.easeInOut(duration: 0.5 + Double(index) * 0.05)
+                    .repeatForever(autoreverses: true).delay(Double(index) * 0.07)) {
+                    height = CGFloat.random(in: 10...50)
                 }
             }
     }
 }
 
-// MARK: - Result View
+// MARK: - Result View (with Piano Roll)
 
 struct ResultView: View {
-    let result: AnalysisResult
+    @State var result: AnalysisResult
     @ObservedObject var viewModel: AudioMemoViewModel
-    @State private var isCopied = false
-    @State private var showSavePanel = false
 
     var body: some View {
-        VStack(spacing: 28) {
-            // Success indicator
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 18))
-                    .foregroundColor(Color(hex: "34D399"))
-                Text("Conversion Complete")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
-            }
+        VStack(spacing: 16) {
+            // Top bar: stats + actions
+            HStack(alignment: .center, spacing: 16) {
+                // BPM (editable)
+                BPMEditor(bpm: $result.bpm)
 
-            // Stats grid
-            HStack(spacing: 16) {
-                StatCard(label: "BPM", value: String(format: "%.1f", result.bpm),
-                         icon: "metronome")
-                StatCard(label: "KEY", value: "\(result.key) \(result.mode)",
-                         icon: "music.note")
-                StatCard(label: "TIME", value: result.timeSignature,
-                         icon: "timer")
-            }
+                StatCard(label: "KEY",  value: "\(result.key) \(result.mode)", icon: "music.note")
+                StatCard(label: "TIME", value: result.timeSignature, icon: "timer")
 
-            // Actions
-            HStack(spacing: 12) {
-                // Save MIDI
+                Spacer()
+
+                // Playback
+                PlaybackControls(viewModel: viewModel, result: result)
+
+                Divider().frame(height: 36).background(Color(hex: "2D2E45"))
+
+                // Export
                 Button(action: { viewModel.saveMIDI(from: result.outputPath) }) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 12))
-                        Text("Save MIDI")
-                            .font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle").font(.system(size: 12))
+                        Text("Save MIDI").font(.system(size: 12, weight: .semibold))
                     }
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 11)
-                    .background(
-                        LinearGradient(
-                            colors: [Color(hex: "5E6AD2"), Color(hex: "4A56BF")],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                    )
-                    .cornerRadius(10)
-                    .foregroundColor(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(LinearGradient(colors: [Color(hex: "5E6AD2"), Color(hex: "4A56BF")],
+                                               startPoint: .top, endPoint: .bottom))
+                    .cornerRadius(8).foregroundColor(.white)
                 }
                 .buttonStyle(.plain)
 
-                // Reveal in Finder
-                Button(action: {
-                    NSWorkspace.shared.selectFile(result.outputPath, inFileViewerRootedAtPath: "")
-                }) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 12))
-                        Text("Show in Finder")
-                            .font(.system(size: 13, weight: .medium))
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 11)
-                    .background(Color(hex: "1A1B23"))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(Color(hex: "2D2E45"), lineWidth: 1)
-                    )
-                    .cornerRadius(10)
-                    .foregroundColor(Color(hex: "9CA3AF"))
-                }
-                .buttonStyle(.plain)
-
-                // Convert another
                 Button(action: { viewModel.reset() }) {
-                    Text("Convert Another")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(Color(hex: "6B7280"))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
+                    Text("New")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(Color(hex: "1A1B23"))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "2D2E45"), lineWidth: 1))
+                        .cornerRadius(8).foregroundColor(Color(hex: "9CA3AF"))
                 }
                 .buttonStyle(.plain)
             }
 
-            // Method note
-            Text("Pitch: \(result.pitchMethod == "basic_pitch" ? "Basic Pitch Neural Model" : "librosa fallback")")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundColor(Color(hex: "374151"))
+            // Piano Roll
+            PianoRollView(result: result, viewModel: viewModel)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(hex: "0E0F16"))
+                .cornerRadius(12)
+                .overlay(RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
         }
     }
 }
+
+// MARK: - BPM Editor (inline editable in result)
+
+struct BPMEditor: View {
+    @Binding var bpm: Double
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text("BPM").font(.system(size: 9, weight: .medium)).tracking(2).foregroundColor(Color(hex: "6B7280"))
+            HStack(spacing: 4) {
+                Button(action: { bpm = max(40, (bpm - 1).rounded()) }) {
+                    Image(systemName: "minus").font(.system(size: 9))
+                        .frame(width: 18, height: 18).background(Color(hex: "1F2130")).cornerRadius(4).foregroundColor(Color(hex: "9CA3AF"))
+                }
+                .buttonStyle(.plain)
+
+                Text("\(Int(bpm.rounded()))")
+                    .font(.system(size: 18, weight: .bold, design: .monospaced))
+                    .foregroundColor(.white)
+                    .frame(minWidth: 44)
+
+                Button(action: { bpm = min(240, (bpm + 1).rounded()) }) {
+                    Image(systemName: "plus").font(.system(size: 9))
+                        .frame(width: 18, height: 18).background(Color(hex: "1F2130")).cornerRadius(4).foregroundColor(Color(hex: "9CA3AF"))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color(hex: "13141C"))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+        .cornerRadius(10)
+    }
+}
+
+// MARK: - Stat Card
 
 struct StatCard: View {
     let label: String
     let value: String
     let icon: String
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(label).font(.system(size: 9, weight: .medium)).tracking(2).foregroundColor(Color(hex: "6B7280"))
+            Image(systemName: icon).font(.system(size: 12, weight: .light)).foregroundColor(Color(hex: "5E6AD2"))
+            Text(value).font(.system(size: 14, weight: .bold, design: .monospaced)).foregroundColor(.white)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Color(hex: "13141C"))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+        .cornerRadius(10)
+    }
+}
+
+// MARK: - Playback Controls
+
+struct PlaybackControls: View {
+    @ObservedObject var viewModel: AudioMemoViewModel
+    let result: AnalysisResult
 
     var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .light))
-                .foregroundColor(Color(hex: "5E6AD2"))
+        HStack(spacing: 10) {
+            // Rewind
+            Button(action: { viewModel.stopPlayback() }) {
+                Image(systemName: "backward.end.fill")
+                    .font(.system(size: 12))
+                    .frame(width: 30, height: 30)
+                    .background(Color(hex: "1A1B23"))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(hex: "2D2E45"), lineWidth: 1))
+                    .cornerRadius(7).foregroundColor(Color(hex: "9CA3AF"))
+            }
+            .buttonStyle(.plain)
 
-            Text(value)
-                .font(.system(size: 18, weight: .bold, design: .monospaced))
-                .foregroundColor(.white)
-
-            Text(label)
-                .font(.system(size: 9, weight: .medium))
-                .tracking(2)
-                .foregroundColor(Color(hex: "6B7280"))
+            // Play/Pause
+            Button(action: {
+                if viewModel.isPlaying {
+                    viewModel.pausePlayback()
+                } else {
+                    viewModel.startPlayback(result: result)
+                }
+            }) {
+                Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13))
+                    .frame(width: 36, height: 36)
+                    .background(LinearGradient(colors: [Color(hex: "5E6AD2"), Color(hex: "4A56BF")],
+                                               startPoint: .top, endPoint: .bottom))
+                    .cornerRadius(9).foregroundColor(.white)
+            }
+            .buttonStyle(.plain)
         }
-        .frame(width: 110, height: 90)
-        .background(Color(hex: "13141C"))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color(hex: "1F2130"), lineWidth: 1)
-        )
-        .cornerRadius(12)
+    }
+}
+
+// MARK: - Piano Roll View
+
+struct PianoRollView: View {
+    let result: AnalysisResult
+    @ObservedObject var viewModel: AudioMemoViewModel
+
+    private let keyWidth: CGFloat = 36
+    private let noteHeight: CGFloat = 10
+    private let headerHeight: CGFloat = 24
+
+    // Visible pitch range
+    private var minPitch: Int { max(0,  (result.notes.map { $0.pitch }.min() ?? 48) - 4) }
+    private var maxPitch: Int { min(127, (result.notes.map { $0.pitch }.max() ?? 72) + 4) }
+    private var pitchRange: Int { maxPitch - minPitch + 1 }
+    private var totalTicks: Int { (result.notes.map { $0.endTick }.max() ?? result.ticksPerBeat * 4) + result.ticksPerBeat }
+
+    private func noteColor(pitch: Int) -> Color {
+        let colors: [Color] = [
+            Color(hex: "5E6AD2"), Color(hex: "6B8FE8"), Color(hex: "4CAF7D"),
+            Color(hex: "F59E0B"), Color(hex: "9B7FE8"), Color(hex: "34D399"),
+            Color(hex: "60A5FA"), Color(hex: "F97316"), Color(hex: "A78BFA"),
+            Color(hex: "2DD4BF"), Color(hex: "FB7185"), Color(hex: "FBBF24")
+        ]
+        return colors[pitch % 12]
+    }
+
+    private func isBlackKey(_ pitch: Int) -> Bool {
+        [1,3,6,8,10].contains(pitch % 12)
+    }
+
+    private func noteName(_ pitch: Int) -> String {
+        let names = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"]
+        return "\(names[pitch % 12])\(pitch / 12 - 1)"
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let rollWidth = geo.size.width - keyWidth
+            let tickScale = rollWidth / CGFloat(totalTicks)
+            let totalHeight = CGFloat(pitchRange) * noteHeight + headerHeight
+
+            ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                ZStack(alignment: .topLeading) {
+                    // ── Background rows ──────────────────────────────────
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: headerHeight)
+                        ForEach((minPitch...maxPitch).reversed(), id: \.self) { pitch in
+                            Rectangle()
+                                .fill(isBlackKey(pitch)
+                                      ? Color(hex: "0B0C12")
+                                      : Color(hex: "0F1018"))
+                                .frame(height: noteHeight)
+                                .overlay(Rectangle()
+                                    .fill(Color(hex: "1A1B26").opacity(0.5))
+                                    .frame(height: 0.5), alignment: .bottom)
+                        }
+                    }
+                    .frame(width: rollWidth + keyWidth)
+
+                    // ── Beat grid lines ──────────────────────────────────
+                    ForEach(0..<(totalTicks / result.ticksPerBeat + 1), id: \.self) { beat in
+                        let x = keyWidth + CGFloat(beat * result.ticksPerBeat) * tickScale
+                        Rectangle()
+                            .fill(beat % 4 == 0 ? Color(hex: "2A2B3A") : Color(hex: "1A1B26"))
+                            .frame(width: beat % 4 == 0 ? 1 : 0.5, height: totalHeight)
+                            .offset(x: x)
+                    }
+
+                    // ── Beat numbers header ──────────────────────────────
+                    ForEach(0..<(totalTicks / result.ticksPerBeat + 1), id: \.self) { beat in
+                        let x = keyWidth + CGFloat(beat * result.ticksPerBeat) * tickScale
+                        if beat % 2 == 0 {
+                            Text("\(beat + 1)")
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundColor(Color(hex: "4B5563"))
+                                .offset(x: x + 3, y: 5)
+                        }
+                    }
+
+                    // ── C marker lines ───────────────────────────────────
+                    ForEach((minPitch...maxPitch).reversed(), id: \.self) { pitch in
+                        if pitch % 12 == 0 {
+                            let row = maxPitch - pitch
+                            Rectangle()
+                                .fill(Color(hex: "2A2B3A"))
+                                .frame(width: rollWidth + keyWidth, height: 0.5)
+                                .offset(y: headerHeight + CGFloat(row) * noteHeight)
+                        }
+                    }
+
+                    // ── MIDI Notes ───────────────────────────────────────
+                    ForEach(result.notes) { note in
+                        let row = maxPitch - note.pitch
+                        let x = keyWidth + CGFloat(note.startTick) * tickScale
+                        let w = max(CGFloat(note.endTick - note.startTick) * tickScale - 1, 3)
+                        let y = headerHeight + CGFloat(row) * noteHeight
+
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(noteColor(pitch: note.pitch))
+                            .opacity(0.85)
+                            .frame(width: w, height: noteHeight - 1.5)
+                            .offset(x: x, y: y + 0.75)
+                    }
+
+                    // ── Playback cursor ──────────────────────────────────
+                    if viewModel.isPlaying || viewModel.playbackTick > 0 {
+                        let cursorX = keyWidth + CGFloat(viewModel.playbackTick) * tickScale
+                        Rectangle()
+                            .fill(Color.white.opacity(0.8))
+                            .frame(width: 1.5, height: totalHeight)
+                            .offset(x: cursorX)
+                    }
+
+                    // ── Piano keyboard (left column) ─────────────────────
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: headerHeight)
+                        ForEach((minPitch...maxPitch).reversed(), id: \.self) { pitch in
+                            ZStack(alignment: .trailing) {
+                                Rectangle()
+                                    .fill(isBlackKey(pitch) ? Color(hex: "1A1A1A") : Color(hex: "2A2B38"))
+                                    .frame(width: keyWidth, height: noteHeight)
+                                    .overlay(Rectangle().fill(Color(hex: "111218")).frame(height: 0.5), alignment: .bottom)
+                                if pitch % 12 == 0 {
+                                    Text(noteName(pitch))
+                                        .font(.system(size: 7, design: .monospaced))
+                                        .foregroundColor(Color(hex: "6B7280"))
+                                        .padding(.trailing, 3)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: max(rollWidth + keyWidth, keyWidth + CGFloat(totalTicks) * tickScale),
+                       height: totalHeight)
+            }
+        }
     }
 }
 
@@ -493,36 +665,22 @@ struct StatCard: View {
 struct ErrorView: View {
     let message: String
     let onRetry: () -> Void
-
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 18) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 36, weight: .ultraLight))
-                .foregroundColor(Color(hex: "F59E0B"))
-
-            VStack(spacing: 8) {
-                Text("Analysis Failed")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
+                .font(.system(size: 32, weight: .ultraLight)).foregroundColor(Color(hex: "F59E0B"))
+            VStack(spacing: 7) {
+                Text("Analysis Failed").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
                 Text(message)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundColor(Color(hex: "6B7280"))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
+                    .font(.system(size: 11, design: .monospaced)).foregroundColor(Color(hex: "6B7280"))
+                    .multilineTextAlignment(.center).frame(maxWidth: 380)
             }
-
             Button(action: onRetry) {
-                Text("Try Again")
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 11)
+                Text("Try Again").font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 26).padding(.vertical, 10)
                     .background(Color(hex: "1A1B23"))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(Color(hex: "2D2E45"), lineWidth: 1)
-                    )
-                    .cornerRadius(10)
-                    .foregroundColor(.white)
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(hex: "2D2E45"), lineWidth: 1))
+                    .cornerRadius(9).foregroundColor(.white)
             }
             .buttonStyle(.plain)
         }
@@ -534,9 +692,7 @@ struct ErrorView: View {
 struct FooterView: View {
     var body: some View {
         Text("Powered by Basic Pitch · librosa · music21 · mido")
-            .font(.system(size: 10))
-            .tracking(0.5)
-            .foregroundColor(Color(hex: "374151"))
+            .font(.system(size: 9)).tracking(0.5).foregroundColor(Color(hex: "374151"))
     }
 }
 
@@ -552,18 +708,10 @@ extension Color {
         case 3: (a, r, g, b) = (255, (int >> 8) * 17, (int >> 4 & 0xF) * 17, (int & 0xF) * 17)
         case 6: (a, r, g, b) = (255, int >> 16, int >> 8 & 0xFF, int & 0xFF)
         case 8: (a, r, g, b) = (int >> 24, int >> 16 & 0xFF, int >> 8 & 0xFF, int & 0xFF)
-        default: (a, r, g, b) = (255, 0, 0, 0)
+        default:(a, r, g, b) = (255, 0, 0, 0)
         }
-        self.init(.sRGB,
-                  red: Double(r) / 255,
-                  green: Double(g) / 255,
-                  blue: Double(b) / 255,
-                  opacity: Double(a) / 255)
+        self.init(.sRGB, red: Double(r)/255, green: Double(g)/255, blue: Double(b)/255, opacity: Double(a)/255)
     }
 }
 
-// MARK: - Preview
-
-#Preview {
-    ContentView()
-}
+#Preview { ContentView() }

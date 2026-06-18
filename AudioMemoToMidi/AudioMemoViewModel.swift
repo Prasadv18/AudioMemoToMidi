@@ -23,6 +23,7 @@ class AudioMemoViewModel: ObservableObject {
     // Playback
     @Published var isPlaying = false
     @Published var playbackTick: Int = 0
+    @Published var isClickTrackEnabled = false
 
     // MARK: - Private
     private var audioRecorder: AVAudioRecorder?
@@ -30,6 +31,13 @@ class AudioMemoViewModel: ObservableObject {
     private var analysisTask: Task<Void, Never>?
     private var midiPlayer: AVMIDIPlayer?
     private var playbackTimer: AnyCancellable?
+
+    // Sampler for real-time auditory previews
+    private var audioEngine = AVAudioEngine()
+    private var samplerNode = AVAudioUnitSampler()
+    private var isSamplerSetup = false
+    private var scalePreviewTask: Task<Void, Never>?
+    private var lastClickBeat = -1
 
     var stateKey: String {
         switch state {
@@ -292,6 +300,7 @@ class AudioMemoViewModel: ObservableObject {
         stopPlayback()
         isPlaying = true
         statusMessage = "Preparing playback..."
+        lastClickBeat = -1 // Reset click beat marker
         
         Task {
             let success = await regenerateMIDIFile(for: result)
@@ -329,6 +338,16 @@ class AudioMemoViewModel: ObservableObject {
                         guard let self = self else { return }
                         let currentTime = self.midiPlayer?.currentPosition ?? 0
                         self.playbackTick = Int(currentTime * ticksPerSecond)
+                        
+                        // Metronome Click Track Beat Detection
+                        let currentBeat = self.playbackTick / result.ticksPerBeat
+                        if currentBeat != self.lastClickBeat {
+                            self.lastClickBeat = currentBeat
+                            if self.isClickTrackEnabled {
+                                self.playClickSound(isDownbeat: currentBeat % 4 == 0)
+                            }
+                        }
+                        
                         if self.playbackTick >= totalTicks || self.midiPlayer?.isPlaying == false {
                             self.stopPlayback()
                         }
@@ -463,6 +482,70 @@ class AudioMemoViewModel: ObservableObject {
         
         try? FileManager.default.removeItem(at: tempJsonURL)
         return success
+    }
+
+    // MARK: - Auditory Previews & Sampler Setup
+
+    private func setupSamplerIfNeeded() {
+        guard !isSamplerSetup else { return }
+        audioEngine.attach(samplerNode)
+        audioEngine.connect(samplerNode, to: audioEngine.mainMixerNode, format: nil)
+        
+        do {
+            try audioEngine.start()
+            // Load Apple's built-in General MIDI DLS patches (defaults to Acoustic Grand Piano)
+            if let dlsURL = URL(string: "file:///System/Library/Components/CoreAudio.component/Contents/SharedSupport/StandardMIDIPatches.dls") {
+                try samplerNode.loadSoundBankInstrument(at: dlsURL, program: 0, bankMSB: 0x79, bankLSB: 0)
+            }
+            isSamplerSetup = true
+        } catch {
+            print("Failed to start audio engine or load instrument: \(error)")
+        }
+    }
+
+    func playSingleNote(pitch: Int) {
+        setupSamplerIfNeeded()
+        scalePreviewTask?.cancel() // Cancel any scale previews playing
+        
+        samplerNode.startNote(UInt8(pitch), withVelocity: 95, onChannel: 0)
+        Task {
+            try? await Task.sleep(nanoseconds: 300_000_000) // 300ms note duration
+            samplerNode.stopNote(UInt8(pitch), onChannel: 0)
+        }
+    }
+
+    func playClickSound(isDownbeat: Bool) {
+        setupSamplerIfNeeded()
+        // Use a high-pitched sharp piano key for metronome woodblock approximation
+        let pitch = isDownbeat ? 96 : 84
+        samplerNode.startNote(UInt8(pitch), withVelocity: 110, onChannel: 0)
+        Task {
+            try? await Task.sleep(nanoseconds: 50_000_000) // 50ms click duration
+            samplerNode.stopNote(UInt8(pitch), onChannel: 0)
+        }
+    }
+
+    func previewScale(key: String, mode: String) {
+        setupSamplerIfNeeded()
+        scalePreviewTask?.cancel() // Cancel active previews
+        
+        let keys = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+        guard let rootIdx = keys.firstIndex(of: key) else { return }
+        let basePitch = 60 + rootIdx // Middle C + transpose offset
+        
+        let intervals = mode.lowercased() == "major"
+            ? [0, 2, 4, 5, 7, 9, 11, 12]
+            : [0, 2, 3, 5, 7, 8, 10, 12]
+        
+        scalePreviewTask = Task {
+            for interval in intervals {
+                if Task.isCancelled { break }
+                let pitch = basePitch + interval
+                samplerNode.startNote(UInt8(pitch), withVelocity: 90, onChannel: 0)
+                try? await Task.sleep(nanoseconds: 200_000_000) // 200ms per note
+                samplerNode.stopNote(UInt8(pitch), onChannel: 0)
+            }
+        }
     }
 
     func reset() {

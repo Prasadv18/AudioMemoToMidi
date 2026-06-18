@@ -15,17 +15,19 @@ struct MIDINote: Identifiable {
     let startTick: Int
     let endTick: Int
     let velocity: Int
+    let startSec: Double
+    let endSec: Double
 }
 
 struct AnalysisResult: Identifiable {
     let id = UUID()
     var bpm: Double
-    let key: String
-    let mode: String
-    let timeSignature: String
+    var key: String
+    var mode: String
+    var timeSignature: String
     let outputPath: String
     let pitchMethod: String
-    let notes: [MIDINote]
+    var notes: [MIDINote]
     let ticksPerBeat: Int
 }
 

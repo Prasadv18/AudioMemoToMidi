@@ -378,12 +378,44 @@ struct ResultView: View {
     var body: some View {
         VStack(spacing: 16) {
             // Top bar: stats + actions
-            HStack(alignment: .center, spacing: 14) {
-                // BPM (editable)
-                BPMEditor(bpm: $result.bpm)
+            HStack(alignment: .center, spacing: 12) {
+                // BPM (editable) + Metronome Toggle
+                HStack(spacing: 4) {
+                    BPMEditor(bpm: $result.bpm)
+                    
+                    Button(action: {
+                        viewModel.isClickTrackEnabled.toggle()
+                    }) {
+                        Image(systemName: viewModel.isClickTrackEnabled ? "metronome.fill" : "metronome")
+                            .font(.system(size: 11))
+                            .foregroundColor(viewModel.isClickTrackEnabled ? Color(hex: "5E6AD2") : Color(hex: "6B7280"))
+                            .frame(width: 24, height: 32)
+                            .background(Color(hex: "13141C"))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(viewModel.isClickTrackEnabled ? Color(hex: "5E6AD2") : Color(hex: "1F2130"), lineWidth: 1))
+                            .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Metronome Click Track")
+                }
 
-                // Key & Mode (editable)
-                KeyEditor(key: $result.key, mode: $result.mode)
+                // Key & Mode (editable) + Preview Scale Button
+                HStack(spacing: 4) {
+                    KeyEditor(key: $result.key, mode: $result.mode)
+                    
+                    Button(action: {
+                        viewModel.previewScale(key: result.key, mode: result.mode)
+                    }) {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color(hex: "9B7FE8"))
+                            .frame(width: 24, height: 32)
+                            .background(Color(hex: "13141C"))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+                            .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Preview Scale")
+                }
 
                 // Time Signature (editable)
                 TimeSignatureEditor(timeSignature: $result.timeSignature)
@@ -496,8 +528,27 @@ struct KeyEditor: View {
     let keys = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
     let modes = ["major", "minor"]
 
+    func getRelativeKey(for key: String, mode: String) -> (key: String, mode: String) {
+        let keys = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+        guard let idx = keys.firstIndex(of: key) else { return ("C", "major") }
+        if mode.lowercased() == "major" {
+            let relIdx = (idx - 3 + 12) % 12
+            return (keys[relIdx], "minor")
+        } else {
+            let relIdx = (idx + 3) % 12
+            return (keys[relIdx], "major")
+        }
+    }
+
     var body: some View {
         Menu {
+            let relative = getRelativeKey(for: key, mode: mode)
+            Section("Relative Scale") {
+                Button("Switch to Relative (\(relative.key) \(relative.mode == "minor" ? "minor" : "major"))") {
+                    key = relative.key
+                    mode = relative.mode
+                }
+            }
             Section("Key") {
                 ForEach(keys, id: \.self) { k in
                     Button(k) { key = k }
@@ -509,17 +560,21 @@ struct KeyEditor: View {
                 }
             }
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 Text("KEY").font(.system(size: 8, weight: .medium)).tracking(1.5).foregroundColor(Color(hex: "6B7280"))
                 HStack(spacing: 2) {
                     Image(systemName: "music.note").font(.system(size: 9, weight: .light)).foregroundColor(Color(hex: "5E6AD2"))
                     Text("\(key) \(mode == "minor" ? "min" : "maj")")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(.white)
                 }
+                let relative = getRelativeKey(for: key, mode: mode)
+                Text("Rel: \(relative.key) \(relative.mode == "minor" ? "min" : "maj")")
+                    .font(.system(size: 7, weight: .medium, design: .monospaced))
+                    .foregroundColor(Color(hex: "9B7FE8"))
             }
             .frame(minWidth: 80)
-            .padding(.horizontal, 10).padding(.vertical, 7)
+            .padding(.horizontal, 10).padding(.vertical, 5)
             .background(Color(hex: "13141C"))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
             .cornerRadius(8)
@@ -718,6 +773,9 @@ struct PianoRollView: View {
                             .opacity(0.85)
                             .frame(width: w, height: noteHeight - 1.5)
                             .offset(x: x, y: y + 0.75)
+                            .onTapGesture {
+                                viewModel.playSingleNote(pitch: note.pitch)
+                            }
                     }
 
                     // ── Playback cursor ──────────────────────────────────

@@ -215,6 +215,47 @@ struct IdleView: View {
                 // Tap Tempo
                 TapTempoButton(viewModel: viewModel)
             }
+            
+            if !viewModel.recentFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("RECENT FILES")
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                        .padding(.horizontal, 2)
+                        .padding(.top, 10)
+                    
+                    VStack(spacing: 4) {
+                        ForEach(viewModel.recentFiles, id: \.self) { url in
+                            Button(action: {
+                                withAnimation {
+                                    viewModel.analyzeAudio(at: url)
+                                }
+                            }) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "music.note")
+                                        .font(.system(size: 9))
+                                        .foregroundColor(Color(hex: "5E6AD2"))
+                                    Text(url.lastPathComponent)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(url.deletingLastPathComponent().lastPathComponent)
+                                        .font(.system(size: 8, design: .monospaced))
+                                        .foregroundColor(Color(hex: "374151"))
+                                }
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Color(hex: "13141C"))
+                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+                                .cornerRadius(6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .transition(.opacity)
+            }
         }
     }
 }

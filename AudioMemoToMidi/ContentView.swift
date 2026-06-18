@@ -378,12 +378,30 @@ struct ResultView: View {
     var body: some View {
         VStack(spacing: 16) {
             // Top bar: stats + actions
-            HStack(alignment: .center, spacing: 16) {
+            HStack(alignment: .center, spacing: 14) {
                 // BPM (editable)
                 BPMEditor(bpm: $result.bpm)
 
-                StatCard(label: "KEY",  value: "\(result.key) \(result.mode)", icon: "music.note")
-                StatCard(label: "TIME", value: result.timeSignature, icon: "timer")
+                // Key & Mode (editable)
+                KeyEditor(key: $result.key, mode: $result.mode)
+
+                // Time Signature (editable)
+                TimeSignatureEditor(timeSignature: $result.timeSignature)
+
+                // Quantize picker (editable on the fly!)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("QUANTIZE")
+                        .font(.system(size: 8, weight: .medium, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                    Picker("", selection: $viewModel.quantizeGrid) {
+                        ForEach(QuantizeGrid.allCases, id: \.self) { g in
+                            Text(g.rawValue).tag(g)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 140)
+                }
 
                 Spacer()
 
@@ -393,7 +411,7 @@ struct ResultView: View {
                 Divider().frame(height: 36).background(Color(hex: "2D2E45"))
 
                 // Export
-                Button(action: { viewModel.saveMIDI(from: result.outputPath) }) {
+                Button(action: { viewModel.saveMIDI(from: result) }) {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down.circle").font(.system(size: 12))
                         Text("Save MIDI").font(.system(size: 12, weight: .semibold))
@@ -423,6 +441,12 @@ struct ResultView: View {
                 .cornerRadius(12)
                 .overlay(RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+        }
+        .onChange(of: result.bpm) { _ in
+            viewModel.updateNotesTicks(for: &result)
+        }
+        .onChange(of: viewModel.quantizeGrid) { _ in
+            viewModel.updateNotesTicks(for: &result)
         }
     }
 }
@@ -460,6 +484,77 @@ struct BPMEditor: View {
         .background(Color(hex: "13141C"))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
         .cornerRadius(10)
+    }
+}
+
+// MARK: - Key & Time Signature Editors
+
+struct KeyEditor: View {
+    @Binding var key: String
+    @Binding var mode: String
+
+    let keys = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    let modes = ["major", "minor"]
+
+    var body: some View {
+        Menu {
+            Section("Key") {
+                ForEach(keys, id: \.self) { k in
+                    Button(k) { key = k }
+                }
+            }
+            Section("Mode") {
+                ForEach(modes, id: \.self) { m in
+                    Button(m.capitalized) { mode = m }
+                }
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Text("KEY").font(.system(size: 8, weight: .medium)).tracking(1.5).foregroundColor(Color(hex: "6B7280"))
+                HStack(spacing: 2) {
+                    Image(systemName: "music.note").font(.system(size: 9, weight: .light)).foregroundColor(Color(hex: "5E6AD2"))
+                    Text("\(key) \(mode == "minor" ? "min" : "maj")")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+            }
+            .frame(minWidth: 80)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(Color(hex: "13141C"))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct TimeSignatureEditor: View {
+    @Binding var timeSignature: String
+
+    let signatures = ["4/4", "3/4", "6/8", "2/4", "5/4"]
+
+    var body: some View {
+        Menu {
+            ForEach(signatures, id: \.self) { sig in
+                Button(sig) { timeSignature = sig }
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Text("TIME").font(.system(size: 8, weight: .medium)).tracking(1.5).foregroundColor(Color(hex: "6B7280"))
+                HStack(spacing: 2) {
+                    Image(systemName: "timer").font(.system(size: 9, weight: .light)).foregroundColor(Color(hex: "5E6AD2"))
+                    Text(timeSignature)
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+            }
+            .frame(minWidth: 60)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(Color(hex: "13141C"))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
     }
 }
 

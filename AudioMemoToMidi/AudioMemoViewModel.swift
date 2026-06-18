@@ -24,6 +24,15 @@ class AudioMemoViewModel: ObservableObject {
     @Published var isPlaying = false
     @Published var playbackTick: Int = 0
     @Published var isClickTrackEnabled = false
+    @Published var recentFiles: [URL] = []
+    
+    // Phase 3 Accuracy Settings
+    @Published var isMetronomeDuringRecordingEnabled = false
+    @Published var pitchSensitivity: Double = 0.5
+
+    init() {
+        loadRecentFiles()
+    }
 
     // MARK: - Private
     private var audioRecorder: AVAudioRecorder?
@@ -31,6 +40,8 @@ class AudioMemoViewModel: ObservableObject {
     private var analysisTask: Task<Void, Never>?
     private var midiPlayer: AVMIDIPlayer?
     private var playbackTimer: AnyCancellable?
+    private var recordingMetronomeTimer: AnyCancellable?
+    private var recordingBeatCount = 0
 
     // Sampler for real-time auditory previews
     private var audioEngine = AVAudioEngine()
@@ -89,12 +100,30 @@ class AudioMemoViewModel: ObservableObject {
             audioRecorder?.prepareToRecord()
             audioRecorder?.record()
             state = .recording
+            
+            // Metronome Click Track during recording
+            recordingBeatCount = 0
+            if isMetronomeDuringRecordingEnabled {
+                let interval = 60.0 / Double(manualBPM)
+                playClickSound(isDownbeat: true)
+                recordingBeatCount = 1
+                
+                recordingMetronomeTimer = Timer.publish(every: interval, on: .main, in: .common)
+                    .autoconnect()
+                    .sink { [weak self] _ in
+                        guard let self = self else { return }
+                        self.playClickSound(isDownbeat: self.recordingBeatCount % 4 == 0)
+                        self.recordingBeatCount += 1
+                    }
+            }
         } catch {
             state = .error("Could not start recording: \(error.localizedDescription)")
         }
     }
 
     func stopRecording() {
+        recordingMetronomeTimer?.cancel()
+        recordingMetronomeTimer = nil
         audioRecorder?.stop()
         audioRecorder = nil
         if let url = recordingURL {
@@ -126,6 +155,7 @@ class AudioMemoViewModel: ObservableObject {
     // MARK: - Analysis
 
     func analyzeAudio(at inputURL: URL) {
+        addToRecentFiles(url: inputURL)
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("output_\(UUID().uuidString).mid")
         state = .analyzing
@@ -174,6 +204,11 @@ class AudioMemoViewModel: ObservableObject {
         if useManualBPM {
             args += ["--bpm", "\(manualBPM)"]
         }
+        // Map pitchSensitivity to onset/frame thresholds
+        let onsetThreshold = 0.8 - (pitchSensitivity * 0.6)
+        let frameThreshold = 0.5 - (pitchSensitivity * 0.35)
+        args += ["--onset-threshold", String(format: "%.2f", onsetThreshold),
+                 "--frame-threshold", String(format: "%.2f", frameThreshold)]
 
         // Run subprocess
         let (success, output, errorOutput) = await withCheckedContinuation { continuation in
@@ -482,6 +517,36 @@ class AudioMemoViewModel: ObservableObject {
         
         try? FileManager.default.removeItem(at: tempJsonURL)
         return success
+    }
+
+    // MARK: - Recently Opened Files Management
+
+    func loadRecentFiles() {
+        let paths = UserDefaults.standard.stringArray(forKey: "recentFiles") ?? []
+        let urls = paths.map { URL(fileURLWithPath: $0) }
+        // Filter out files that no longer exist
+        let existingUrls = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        self.recentFiles = existingUrls
+        
+        // Update storage if any dead links were removed
+        if existingUrls.count != paths.count {
+            UserDefaults.standard.set(existingUrls.map { $0.path }, forKey: "recentFiles")
+        }
+    }
+
+    func addToRecentFiles(url: URL) {
+        var recents = UserDefaults.standard.stringArray(forKey: "recentFiles") ?? []
+        let path = url.path
+        if let idx = recents.firstIndex(of: path) {
+            recents.remove(at: idx)
+        }
+        recents.insert(path, at: 0)
+        // Keep the 5 most recent files
+        if recents.count > 5 {
+            recents = Array(recents.prefix(5))
+        }
+        UserDefaults.standard.set(recents, forKey: "recentFiles")
+        loadRecentFiles()
     }
 
     // MARK: - Auditory Previews & Sampler Setup

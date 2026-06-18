@@ -493,10 +493,9 @@ class AudioMemoViewModel: ObservableObject {
         
         do {
             try audioEngine.start()
-            // Load Apple's built-in General MIDI DLS patches (defaults to Acoustic Grand Piano)
-            if let dlsURL = URL(string: "file:///System/Library/Components/CoreAudio.component/Contents/SharedSupport/StandardMIDIPatches.dls") {
-                try samplerNode.loadSoundBankInstrument(at: dlsURL, program: 0, bankMSB: 0x79, bankLSB: 0)
-            }
+            // Load Apple's built-in General MIDI DLS patches (gs_instruments.dls)
+            let dlsURL = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
+            try samplerNode.loadSoundBankInstrument(at: dlsURL, program: 0, bankMSB: 0x79, bankLSB: 0)
             isSamplerSetup = true
         } catch {
             print("Failed to start audio engine or load instrument: \(error)")

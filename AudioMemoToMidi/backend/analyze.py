@@ -50,7 +50,7 @@ def merge_notes(notes, gap_ms=80):
             merged.append([start, end, pitch, velocity])
     return [tuple(n) for n in merged]
 
-def analyze_audio(input_path, output_midi_path, manual_bpm=None, quantize_divisor=2):
+def analyze_audio(input_path, output_midi_path, manual_bpm=None, quantize_divisor=2, onset_threshold=0.4, frame_threshold=0.25):
     results = {}
 
     # ── 1. PITCH DETECTION ─────────────────────────────────────────────────
@@ -62,8 +62,8 @@ def analyze_audio(input_path, output_midi_path, manual_bpm=None, quantize_diviso
         _, midi_data, _ = predict(
             input_path,
             ICASSP_2022_MODEL_PATH,
-            onset_threshold=ONSET_THRESHOLD,
-            frame_threshold=FRAME_THRESHOLD,
+            onset_threshold=onset_threshold,
+            frame_threshold=frame_threshold,
             minimum_note_length=MINIMUM_NOTE_LENGTH_MS,
             minimum_frequency=32.7,
             maximum_frequency=2093.0,
@@ -314,6 +314,8 @@ if __name__ == "__main__":
     parser.add_argument("output")
     parser.add_argument("--bpm",      type=float, default=None)
     parser.add_argument("--quantize", type=int,   default=2)
+    parser.add_argument("--onset-threshold", type=float, default=0.4)
+    parser.add_argument("--frame-threshold", type=float, default=0.25)
     parser.add_argument("--write-midi-json", type=str, default=None)
     args = parser.parse_args()
 
@@ -329,6 +331,8 @@ if __name__ == "__main__":
 
         results = analyze_audio(args.input, args.output,
                                  manual_bpm=args.bpm,
-                                 quantize_divisor=args.quantize)
+                                 quantize_divisor=args.quantize,
+                                 onset_threshold=args.onset_threshold,
+                                 frame_threshold=args.frame_threshold)
         print("\n📊 RESULTS JSON:")
         print(json.dumps(results, indent=2, cls=NumpyEncoder))

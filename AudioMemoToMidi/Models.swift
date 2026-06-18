@@ -11,7 +11,8 @@ import Foundation
 
 struct MIDINote: Identifiable {
     let id = UUID()
-    let pitch: Int
+    var pitch: Int
+    let originalPitch: Int
     let startTick: Int
     let endTick: Int
     let velocity: Int

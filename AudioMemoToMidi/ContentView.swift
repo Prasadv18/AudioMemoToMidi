@@ -110,6 +110,20 @@ struct IdleView: View {
 
                 Spacer()
 
+                // Diatonic Snap
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("DIATONIC SNAP")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                    Toggle("", isOn: $viewModel.restrictToScale)
+                        .toggleStyle(.switch)
+                        .scaleEffect(0.7)
+                        .frame(height: 22)
+                }
+
+                Spacer()
+
                 // Pitch Sensitivity Slider
                 VStack(alignment: .leading, spacing: 5) {
                     Text("PITCH SENSITIVITY")
@@ -388,6 +402,20 @@ struct RecordingView: View {
             .onAppear { pulseScale = 1.15 }
 
             VStack(spacing: 6) {
+                if viewModel.isOverdubbing {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color(hex: "EF4444")).frame(width: 6, height: 6)
+                        Text("Recording Harmony Layer...")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(Color(hex: "EF4444"))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color(hex: "1E1B1B"))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "3D2424"), lineWidth: 1))
+                    .cornerRadius(6)
+                    .padding(.bottom, 6)
+                }
+
                 Text("Recording...")
                     .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                 Text(formattedTime)
@@ -528,10 +556,41 @@ struct ResultView: View {
                     .frame(width: 140)
                 }
 
+                // Diatonic Snap toggle
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("DIATONIC SNAP")
+                        .font(.system(size: 8, weight: .medium, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                    Toggle("", isOn: $viewModel.restrictToScale)
+                        .toggleStyle(.switch)
+                        .scaleEffect(0.7)
+                        .frame(width: 50, height: 24)
+                }
+
                 Spacer()
 
-                // Playback
-                PlaybackControls(viewModel: viewModel, result: result)
+                // Playback & Layering
+                HStack(spacing: 8) {
+                    PlaybackControls(viewModel: viewModel, result: result)
+                    
+                    Button(action: {
+                        viewModel.startOverdub(with: result)
+                    }) {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color(hex: "EF4444")).frame(width: 6, height: 6)
+                            Text("Add Layer")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .background(Color(hex: "1F1A1A"))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "4D2424"), lineWidth: 1))
+                        .cornerRadius(8)
+                        .foregroundColor(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Record a harmony layer on top of this MIDI")
+                }
 
                 Divider().frame(height: 36).background(Color(hex: "2D2E45"))
 
@@ -570,7 +629,16 @@ struct ResultView: View {
         .onChange(of: result.bpm) { _ in
             viewModel.updateNotesTicks(for: &result)
         }
+        .onChange(of: result.key) { _ in
+            viewModel.updateNotesTicks(for: &result)
+        }
+        .onChange(of: result.mode) { _ in
+            viewModel.updateNotesTicks(for: &result)
+        }
         .onChange(of: viewModel.quantizeGrid) { _ in
+            viewModel.updateNotesTicks(for: &result)
+        }
+        .onChange(of: viewModel.restrictToScale) { _ in
             viewModel.updateNotesTicks(for: &result)
         }
     }

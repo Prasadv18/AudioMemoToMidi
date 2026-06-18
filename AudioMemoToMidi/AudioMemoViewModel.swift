@@ -11,9 +11,11 @@ class AudioMemoViewModel: ObservableObject {
     @Published var isDragTargeted = false
     @Published var analysisProgress: Double = 0
     @Published var statusMessage: String = ""
+    @Published var isOverdubbing = false
 
     // Settings
     @Published var quantizeGrid: QuantizeGrid = .eighth
+    @Published var restrictToScale = false
     @Published var useManualBPM: Bool = false
     @Published var manualBPM: Int = 120
 
@@ -42,6 +44,7 @@ class AudioMemoViewModel: ObservableObject {
     private var playbackTimer: AnyCancellable?
     private var recordingMetronomeTimer: AnyCancellable?
     private var recordingBeatCount = 0
+    private var overdubBaseResult: AnalysisResult?
 
     // Sampler for real-time auditory previews
     private var audioEngine = AVAudioEngine()
@@ -121,9 +124,25 @@ class AudioMemoViewModel: ObservableObject {
         }
     }
 
+    func startOverdub(with baseResult: AnalysisResult) {
+        self.overdubBaseResult = baseResult
+        self.isOverdubbing = true
+        
+        // Start recording
+        startRecording()
+        
+        // Start playing the existing result as guide track
+        startPlayback(result: baseResult)
+    }
+
     func stopRecording() {
         recordingMetronomeTimer?.cancel()
         recordingMetronomeTimer = nil
+        
+        if isPlaying {
+            stopPlayback()
+        }
+        
         audioRecorder?.stop()
         audioRecorder = nil
         if let url = recordingURL {
@@ -258,6 +277,8 @@ class AudioMemoViewModel: ObservableObject {
                            l.contains("exception") || l.contains("no module named")
                 }
             let msg = realErrors.isEmpty ? errorOutput : realErrors.joined(separator: "\n")
+            isOverdubbing = false
+            overdubBaseResult = nil
             state = .error(String(msg.prefix(400)))
             return
         }
@@ -267,12 +288,16 @@ class AudioMemoViewModel: ObservableObject {
         if let range = output.range(of: "📊 RESULTS JSON:\n") {
             jsonString = String(output[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
+            isOverdubbing = false
+            overdubBaseResult = nil
             state = .error("Could not find results in output.\n\nOutput:\n\(output.prefix(300))")
             return
         }
 
         guard let data = jsonString.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            isOverdubbing = false
+            overdubBaseResult = nil
             state = .error("Could not parse JSON results.\n\nRaw:\n\(jsonString.prefix(300))")
             return
         }
@@ -309,23 +334,41 @@ class AudioMemoViewModel: ObservableObject {
                 endSec = Double(end) / (bpm / 60.0 * Double(ticksPerBeat))
             }
             
-            return MIDINote(pitch: pitch, startTick: start, endTick: end, velocity: vel, startSec: startSec, endSec: endSec)
+            return MIDINote(pitch: pitch, originalPitch: pitch, startTick: start, endTick: end, velocity: vel, startSec: startSec, endSec: endSec)
         }
 
-        let result = AnalysisResult(
-            bpm: bpm.rounded(),
-            key: keyInfo["name"] ?? "C",
-            mode: keyInfo["mode"] ?? "major",
-            timeSignature: "\(timeSig["numerator"] ?? 4)/\(timeSig["denominator"] ?? 4)",
-            outputPath: outPath,
-            pitchMethod: pitchMethod,
-            notes: notes,
-            ticksPerBeat: ticksPerBeat
-        )
+        if isOverdubbing, var base = overdubBaseResult {
+            self.isOverdubbing = false
+            self.overdubBaseResult = nil
+            
+            // Append the new notes
+            base.notes.append(contentsOf: notes)
+            
+            // Apply scale restrictions and quantization to the combined list
+            updateNotesTicks(for: &base)
+            
+            withAnimation {
+                self.analysisProgress = 1.0
+                self.state = .done(base)
+            }
+        } else {
+            var result = AnalysisResult(
+                bpm: bpm.rounded(),
+                key: keyInfo["name"] ?? "C",
+                mode: keyInfo["mode"] ?? "major",
+                timeSignature: "\(timeSig["numerator"] ?? 4)/\(timeSig["denominator"] ?? 4)",
+                outputPath: outPath,
+                pitchMethod: pitchMethod,
+                notes: notes,
+                ticksPerBeat: ticksPerBeat
+            )
+            
+            updateNotesTicks(for: &result)
 
-        withAnimation {
-            self.analysisProgress = 1.0
-            self.state = .done(result)
+            withAnimation {
+                self.analysisProgress = 1.0
+                self.state = .done(result)
+            }
         }
     }
 
@@ -442,8 +485,16 @@ class AudioMemoViewModel: ObservableObject {
                 endTick = startTick + grid
             }
             
+            let targetPitch: Int
+            if restrictToScale {
+                targetPitch = snapPitchToScale(pitch: note.originalPitch, key: result.key, mode: result.mode)
+            } else {
+                targetPitch = note.originalPitch
+            }
+            
             return MIDINote(
-                pitch: note.pitch,
+                pitch: targetPitch,
+                originalPitch: note.originalPitch,
                 startTick: startTick,
                 endTick: endTick,
                 velocity: note.velocity,
@@ -451,6 +502,51 @@ class AudioMemoViewModel: ObservableObject {
                 endSec: note.endSec
             )
         }
+    }
+
+    private func rootIndex(for key: String) -> Int {
+        let keys = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+        if let idx = keys.firstIndex(of: key) {
+            return idx
+        }
+        let fallbacks = [
+            "Db": 1, "D#": 3, "Gb": 6, "G#": 8, "A#": 10
+        ]
+        return fallbacks[key] ?? 0
+    }
+
+    func snapPitchToScale(pitch: Int, key: String, mode: String) -> Int {
+        let root = rootIndex(for: key)
+        let intervals = mode.lowercased() == "major"
+            ? [0, 2, 4, 5, 7, 9, 11]
+            : [0, 2, 3, 5, 7, 8, 10]
+        
+        let rel = ((pitch - root) % 12 + 12) % 12
+        if intervals.contains(rel) {
+            return pitch
+        }
+        
+        var offset = 1
+        while offset < 12 {
+            let up = pitch + offset
+            let down = pitch - offset
+            
+            let upRel = ((up - root) % 12 + 12) % 12
+            let downRel = ((down - root) % 12 + 12) % 12
+            
+            let upValid = intervals.contains(upRel)
+            let downValid = intervals.contains(downRel)
+            
+            if upValid && downValid {
+                return max(0, min(127, up))
+            } else if upValid {
+                return max(0, min(127, up))
+            } else if downValid {
+                return max(0, min(127, down))
+            }
+            offset += 1
+        }
+        return max(0, min(127, pitch))
     }
 
     func regenerateMIDIFile(for result: AnalysisResult) async -> Bool {
@@ -552,18 +648,25 @@ class AudioMemoViewModel: ObservableObject {
     // MARK: - Auditory Previews & Sampler Setup
 
     private func setupSamplerIfNeeded() {
-        guard !isSamplerSetup else { return }
-        audioEngine.attach(samplerNode)
-        audioEngine.connect(samplerNode, to: audioEngine.mainMixerNode, format: nil)
+        if !isSamplerSetup {
+            audioEngine.attach(samplerNode)
+            audioEngine.connect(samplerNode, to: audioEngine.mainMixerNode, format: nil)
+            
+            do {
+                let dlsURL = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
+                try samplerNode.loadSoundBankInstrument(at: dlsURL, program: 0, bankMSB: 0x79, bankLSB: 0)
+                isSamplerSetup = true
+            } catch {
+                print("Failed to load instrument: \(error)")
+            }
+        }
         
-        do {
-            try audioEngine.start()
-            // Load Apple's built-in General MIDI DLS patches (gs_instruments.dls)
-            let dlsURL = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
-            try samplerNode.loadSoundBankInstrument(at: dlsURL, program: 0, bankMSB: 0x79, bankLSB: 0)
-            isSamplerSetup = true
-        } catch {
-            print("Failed to start audio engine or load instrument: \(error)")
+        if !audioEngine.isRunning {
+            do {
+                try audioEngine.start()
+            } catch {
+                print("Failed to start audio engine: \(error)")
+            }
         }
     }
 
@@ -615,6 +718,8 @@ class AudioMemoViewModel: ObservableObject {
     func reset() {
         stopPlayback()
         analysisTask?.cancel()
+        isOverdubbing = false
+        overdubBaseResult = nil
         state = .idle
         analysisProgress = 0
         statusMessage = ""

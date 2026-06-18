@@ -105,7 +105,28 @@ struct IdleView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 220)
+                    .frame(width: 180)
+                }
+
+                Spacer()
+
+                // Pitch Sensitivity Slider
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("PITCH SENSITIVITY")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 10))
+                            .foregroundColor(Color(hex: "5E6AD2"))
+                        Slider(value: $viewModel.pitchSensitivity, in: 0.0...1.0)
+                            .frame(width: 120)
+                        Text(String(format: "%.0f%%", viewModel.pitchSensitivity * 100))
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(.white)
+                            .frame(width: 38, alignment: .trailing)
+                    }
                 }
 
                 Spacer()
@@ -181,19 +202,36 @@ struct IdleView: View {
 
             // Action buttons
             HStack(spacing: 14) {
-                // Record
-                Button(action: { viewModel.startRecording() }) {
-                    HStack(spacing: 8) {
-                        Circle().fill(Color(hex: "EF4444")).frame(width: 8, height: 8)
-                        Text("Record")
-                            .font(.system(size: 13, weight: .semibold))
+                // Record button & Metronome Toggle
+                HStack(spacing: 8) {
+                    Button(action: { viewModel.startRecording() }) {
+                        HStack(spacing: 8) {
+                            Circle().fill(Color(hex: "EF4444")).frame(width: 8, height: 8)
+                            Text("Record")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .padding(.horizontal, 22).padding(.vertical, 11)
+                        .background(Color(hex: "1E1B1B"))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(hex: "3D2424"), lineWidth: 1))
+                        .cornerRadius(9).foregroundColor(.white)
                     }
-                    .padding(.horizontal, 22).padding(.vertical, 11)
-                    .background(Color(hex: "1E1B1B"))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(hex: "3D2424"), lineWidth: 1))
-                    .cornerRadius(9).foregroundColor(.white)
+                    .buttonStyle(.plain)
+                    
+                    // Metronome during recording toggle
+                    Button(action: {
+                        viewModel.isMetronomeDuringRecordingEnabled.toggle()
+                    }) {
+                        Image(systemName: viewModel.isMetronomeDuringRecordingEnabled ? "metronome.fill" : "metronome")
+                            .font(.system(size: 12))
+                            .foregroundColor(viewModel.isMetronomeDuringRecordingEnabled ? Color(hex: "EF4444") : Color(hex: "6B7280"))
+                            .frame(width: 32, height: 32)
+                            .background(Color(hex: "1E1B1B"))
+                            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(viewModel.isMetronomeDuringRecordingEnabled ? Color(hex: "EF4444").opacity(0.6) : Color(hex: "2D2E45"), lineWidth: 1))
+                            .cornerRadius(9)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Play Metronome click track during recording")
                 }
-                .buttonStyle(.plain)
 
                 Text("or").font(.system(size: 11)).foregroundColor(Color(hex: "4B5563"))
 
@@ -214,6 +252,20 @@ struct IdleView: View {
 
                 // Tap Tempo
                 TapTempoButton(viewModel: viewModel)
+            }
+            
+            // Metronome bleed warning
+            if viewModel.isMetronomeDuringRecordingEnabled {
+                HStack(spacing: 6) {
+                    Image(systemName: "headphones")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color(hex: "EF4444"))
+                    Text("Use headphones while recording to avoid metronome audio bleed.")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(Color(hex: "EF4444").opacity(0.85))
+                }
+                .padding(.top, -12)
+                .transition(.opacity)
             }
             
             if !viewModel.recentFiles.isEmpty {

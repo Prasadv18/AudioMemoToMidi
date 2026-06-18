@@ -20,6 +20,14 @@ struct MIDINote: Identifiable {
     let endSec: Double
 }
 
+struct AudioLayer: Identifiable {
+    let id = UUID()
+    var name: String
+    var notes: [MIDINote]
+    var transposeOctaves: Int = 0 // -2 to +2 octaves
+    var isActive: Bool = true
+}
+
 struct AnalysisResult: Identifiable {
     let id = UUID()
     var bpm: Double
@@ -28,8 +36,18 @@ struct AnalysisResult: Identifiable {
     var timeSignature: String
     let outputPath: String
     let pitchMethod: String
-    var notes: [MIDINote]
+    var layers: [AudioLayer]
     let ticksPerBeat: Int
+
+    var notes: [MIDINote] {
+        layers.filter { $0.isActive }.flatMap { layer in
+            layer.notes.map { note in
+                var transNote = note
+                transNote.pitch = max(0, min(127, note.pitch + layer.transposeOctaves * 12))
+                return transNote
+            }
+        }
+    }
 }
 
 enum AppState {

@@ -293,30 +293,56 @@ struct IdleView: View {
                     
                     VStack(spacing: 4) {
                         ForEach(viewModel.recentFiles, id: \.self) { url in
-                            Button(action: {
-                                withAnimation {
-                                    viewModel.analyzeAudio(at: url)
+                            HStack(spacing: 6) {
+                                Button(action: {
+                                    withAnimation {
+                                        viewModel.analyzeAudio(at: url)
+                                    }
+                                }) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "music.note")
+                                            .font(.system(size: 9))
+                                            .foregroundColor(Color(hex: "5E6AD2"))
+                                        Text(url.lastPathComponent)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(url.deletingLastPathComponent().lastPathComponent)
+                                            .font(.system(size: 8, design: .monospaced))
+                                            .foregroundColor(Color(hex: "374151"))
+                                    }
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(Color(hex: "13141C"))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+                                    .cornerRadius(6)
                                 }
-                            }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "music.note")
-                                        .font(.system(size: 9))
-                                        .foregroundColor(Color(hex: "5E6AD2"))
-                                    Text(url.lastPathComponent)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(url.deletingLastPathComponent().lastPathComponent)
-                                        .font(.system(size: 8, design: .monospaced))
-                                        .foregroundColor(Color(hex: "374151"))
+                                .buttonStyle(.plain)
+                                
+                                Button(action: { viewModel.locateInFinder(url: url) }) {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(Color(hex: "9CA3AF"))
+                                        .frame(width: 24, height: 24)
+                                        .background(Color(hex: "13141C"))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+                                        .cornerRadius(6)
                                 }
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(Color(hex: "13141C"))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
-                                .cornerRadius(6)
+                                .buttonStyle(.plain)
+                                .help("Show in Finder")
+
+                                Button(action: { viewModel.deleteRecentFile(url: url) }) {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(Color(hex: "EF4444"))
+                                        .frame(width: 24, height: 24)
+                                        .background(Color(hex: "13141C"))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+                                        .cornerRadius(6)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Delete file from disk")
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -618,13 +644,40 @@ struct ResultView: View {
                 .buttonStyle(.plain)
             }
 
-            // Piano Roll
-            PianoRollView(result: result, viewModel: viewModel)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(hex: "0E0F16"))
-                .cornerRadius(12)
-                .overlay(RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+            HStack(spacing: 16) {
+                // Sidebar: Track Layers Manager & Region Editor
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("TRACK LAYERS")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(Color(hex: "6B7280"))
+                        .padding(.horizontal, 4)
+                    
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(0..<result.layers.count, id: \.self) { idx in
+                                LayerCard(idx: idx, result: $result, viewModel: viewModel)
+                            }
+                        }
+                    }
+                    
+                    Spacer()
+                    
+                    Divider().background(Color(hex: "2D2E45"))
+                    
+                    RegionEditorCard(result: $result, viewModel: viewModel)
+                }
+                .frame(width: 200)
+                .padding(.vertical, 8)
+                
+                // Piano Roll
+                PianoRollView(result: result, viewModel: viewModel)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(hex: "0E0F16"))
+                    .cornerRadius(12)
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+            }
         }
         .onChange(of: result.bpm) { _ in
             viewModel.updateNotesTicks(for: &result)
@@ -850,14 +903,15 @@ struct PianoRollView: View {
     private var pitchRange: Int { maxPitch - minPitch + 1 }
     private var totalTicks: Int { (result.notes.map { $0.endTick }.max() ?? result.ticksPerBeat * 4) + result.ticksPerBeat }
 
-    private func noteColor(pitch: Int) -> Color {
-        let colors: [Color] = [
-            Color(hex: "5E6AD2"), Color(hex: "6B8FE8"), Color(hex: "4CAF7D"),
-            Color(hex: "F59E0B"), Color(hex: "9B7FE8"), Color(hex: "34D399"),
-            Color(hex: "60A5FA"), Color(hex: "F97316"), Color(hex: "A78BFA"),
-            Color(hex: "2DD4BF"), Color(hex: "FB7185"), Color(hex: "FBBF24")
+    private func layerColor(idx: Int) -> Color {
+        let colors = [
+            Color(hex: "5E6AD2"), // Primary (Melody/Layer 1) - Purple/Blue
+            Color(hex: "4CAF7D"), // Layer 2 - Green
+            Color(hex: "F59E0B"), // Layer 3 - Orange
+            Color(hex: "9B7FE8"), // Layer 4 - Light Purple
+            Color(hex: "2DD4BF")  // Layer 5 - Teal
         ]
-        return colors[pitch % 12]
+        return colors[idx % colors.count]
     }
 
     private func isBlackKey(_ pitch: Int) -> Bool {
@@ -925,31 +979,24 @@ struct PianoRollView: View {
                     }
 
                     // ── MIDI Notes ───────────────────────────────────────
-                    ForEach(result.notes) { note in
-                        let row = maxPitch - note.pitch
-                        let x = keyWidth + CGFloat(note.startTick) * tickScale
-                        let w = max(CGFloat(note.endTick - note.startTick) * tickScale - 1, 3)
-                        let y = headerHeight + CGFloat(row) * noteHeight
-
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(noteColor(pitch: note.pitch))
-                            .opacity(0.85)
-                            .frame(width: w, height: noteHeight - 1.5)
-                            .offset(x: x, y: y + 0.75)
-                            .onTapGesture {
-                                viewModel.playSingleNote(pitch: note.pitch)
+                    ForEach(Array(result.layers.enumerated()), id: \.element.id) { layerOffset, layer in
+                        if layer.isActive {
+                            ForEach(layer.notes) { note in
+                                NoteBlockView(
+                                    note: note,
+                                    layerOffset: layerOffset,
+                                    transposeOctaves: layer.transposeOctaves,
+                                    maxPitch: maxPitch,
+                                    keyWidth: keyWidth,
+                                    tickScale: tickScale,
+                                    noteHeight: noteHeight,
+                                    headerHeight: headerHeight,
+                                    layerColor: layerColor(idx: layerOffset),
+                                    viewModel: viewModel,
+                                    hoveredNote: $hoveredNote
+                                )
                             }
-                            .onHover { hovering in
-                                withAnimation(.easeOut(duration: 0.12)) {
-                                    if hovering {
-                                        hoveredNote = note
-                                    } else {
-                                        if hoveredNote?.id == note.id {
-                                            hoveredNote = nil
-                                        }
-                                    }
-                                }
-                            }
+                        }
                     }
 
                     // ── Playback cursor ──────────────────────────────────
@@ -1019,6 +1066,243 @@ struct PianoRollView: View {
                 alignment: .topTrailing
             )
         }
+    }
+}
+
+// MARK: - Layer Card
+
+struct LayerCard: View {
+    let idx: Int
+    @Binding var result: AnalysisResult
+    @ObservedObject var viewModel: AudioMemoViewModel
+    
+    var body: some View {
+        if idx < result.layers.count {
+            let layer = result.layers[idx]
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Button(action: {
+                        result.layers[idx].isActive.toggle()
+                        viewModel.updateNotesTicks(for: &result)
+                    }) {
+                        Image(systemName: layer.isActive ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .font(.system(size: 10))
+                            .foregroundColor(layer.isActive ? Color(hex: "5E6AD2") : Color(hex: "6B7280"))
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    
+                    Text(layer.name)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(layer.isActive ? .white : Color(hex: "6B7280"))
+                        .lineLimit(1)
+                    
+                    Spacer()
+                    
+                    if result.layers.count > 1 {
+                        Button(action: {
+                            result.layers.remove(at: idx)
+                            viewModel.updateNotesTicks(for: &result)
+                        }) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 9))
+                                .foregroundColor(Color(hex: "EF4444"))
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                
+                HStack(spacing: 4) {
+                    Text("OCTAVE:")
+                        .font(.system(size: 8, weight: .medium, design: .monospaced))
+                        .foregroundColor(Color(hex: "6B7280"))
+                    
+                    Picker("", selection: Binding(
+                        get: { layer.transposeOctaves },
+                        set: { val in
+                            result.layers[idx].transposeOctaves = val
+                            viewModel.updateNotesTicks(for: &result)
+                        }
+                    )) {
+                        Text("-2").tag(-2)
+                        Text("-1").tag(-1)
+                        Text("0").tag(0)
+                        Text("+1").tag(1)
+                        Text("+2").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .scaleEffect(0.75)
+                    .frame(width: 100)
+                }
+            }
+            .padding(8)
+            .background(Color(hex: "13141C"))
+            .cornerRadius(8)
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(layer.isActive ? Color(hex: "2D2E45") : Color.clear, lineWidth: 1))
+        }
+    }
+}
+
+// MARK: - Region Editor Card
+
+struct RegionEditorCard: View {
+    @Binding var result: AnalysisResult
+    @ObservedObject var viewModel: AudioMemoViewModel
+    
+    @State private var startBeat: Double = 1.0
+    @State private var endBeat: Double = 5.0
+    @State private var selectedLayerIdx = -1
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("DELETE REGION")
+                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                .tracking(1.5)
+                .foregroundColor(Color(hex: "6B7280"))
+            
+            VStack(spacing: 6) {
+                HStack {
+                    Text("From Beat:")
+                        .font(.system(size: 9))
+                        .foregroundColor(Color(hex: "9CA3AF"))
+                    Spacer()
+                    TextField("", value: $startBeat, format: .number)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.white)
+                        .frame(width: 32)
+                        .multilineTextAlignment(.trailing)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(Color(hex: "1A1B23"))
+                        .cornerRadius(4)
+                }
+                
+                HStack {
+                    Text("To Beat:")
+                        .font(.system(size: 9))
+                        .foregroundColor(Color(hex: "9CA3AF"))
+                    Spacer()
+                    TextField("", value: $endBeat, format: .number)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.white)
+                        .frame(width: 32)
+                        .multilineTextAlignment(.trailing)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(Color(hex: "1A1B23"))
+                        .cornerRadius(4)
+                }
+                
+                HStack {
+                    Text("Track:")
+                        .font(.system(size: 9))
+                        .foregroundColor(Color(hex: "9CA3AF"))
+                    Spacer()
+                    Picker("", selection: $selectedLayerIdx) {
+                        Text("All").tag(-1)
+                        ForEach(0..<result.layers.count, id: \.self) { i in
+                            Text(result.layers[i].name).tag(i)
+                        }
+                    }
+                    .scaleEffect(0.75)
+                    .frame(width: 65)
+                }
+            }
+            
+            Button(action: {
+                let startTick = Int((startBeat - 1) * Double(result.ticksPerBeat))
+                let endTick = Int((endBeat - 1) * Double(result.ticksPerBeat))
+                
+                for i in 0..<result.layers.count {
+                    if selectedLayerIdx == -1 || selectedLayerIdx == i {
+                        result.layers[i].notes.removeAll { note in
+                            note.startTick >= startTick && note.startTick < endTick
+                        }
+                    }
+                }
+                viewModel.updateNotesTicks(for: &result)
+            }) {
+                HStack {
+                    Spacer()
+                    Image(systemName: "eraser.fill").font(.system(size: 9))
+                    Text("Clear Region").font(.system(size: 9, weight: .bold))
+                    Spacer()
+                }
+                .padding(.vertical, 6)
+                .background(Color(hex: "3D2424"))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "EF4444").opacity(0.4), lineWidth: 1))
+                .cornerRadius(6)
+                .foregroundColor(.white)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(8)
+        .background(Color(hex: "13141C"))
+        .cornerRadius(8)
+    }
+}
+
+// MARK: - Note Block View
+
+struct NoteBlockView: View {
+    let note: MIDINote
+    let layerOffset: Int
+    let transposeOctaves: Int
+    let maxPitch: Int
+    let keyWidth: CGFloat
+    let tickScale: CGFloat
+    let noteHeight: CGFloat
+    let headerHeight: CGFloat
+    let layerColor: Color
+    
+    @ObservedObject var viewModel: AudioMemoViewModel
+    @Binding var hoveredNote: MIDINote?
+    
+    var transposedPitch: Int {
+        max(0, min(127, note.pitch + transposeOctaves * 12))
+    }
+    var row: Int {
+        maxPitch - transposedPitch
+    }
+    var x: CGFloat {
+        keyWidth + CGFloat(note.startTick) * tickScale
+    }
+    var w: CGFloat {
+        max(CGFloat(note.endTick - note.startTick) * tickScale - 1, 3)
+    }
+    var y: CGFloat {
+        headerHeight + CGFloat(row) * noteHeight
+    }
+    
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2)
+            .fill(layerColor)
+            .opacity(0.85)
+            .frame(width: w, height: noteHeight - 1.5)
+            .offset(x: x, y: y + 0.75)
+            .onTapGesture {
+                viewModel.playSingleNote(pitch: transposedPitch)
+            }
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    if hovering {
+                        hoveredNote = MIDINote(
+                            pitch: transposedPitch,
+                            originalPitch: note.originalPitch,
+                            startTick: note.startTick,
+                            endTick: note.endTick,
+                            velocity: note.velocity,
+                            startSec: note.startSec,
+                            endSec: note.endSec
+                        )
+                    } else {
+                        hoveredNote = nil
+                    }
+                }
+            }
     }
 }
 

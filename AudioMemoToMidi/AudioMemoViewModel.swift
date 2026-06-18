@@ -341,10 +341,11 @@ class AudioMemoViewModel: ObservableObject {
             self.isOverdubbing = false
             self.overdubBaseResult = nil
             
-            // Append the new notes
-            base.notes.append(contentsOf: notes)
+            let layerNum = base.layers.count + 1
+            let newLayer = AudioLayer(name: "Layer \(layerNum) (Harmony)", notes: notes)
+            base.layers.append(newLayer)
             
-            // Apply scale restrictions and quantization to the combined list
+            // Apply scale restrictions and quantization to all layers
             updateNotesTicks(for: &base)
             
             withAnimation {
@@ -352,6 +353,7 @@ class AudioMemoViewModel: ObservableObject {
                 self.state = .done(base)
             }
         } else {
+            let initialLayer = AudioLayer(name: "Layer 1 (Melody)", notes: notes)
             var result = AnalysisResult(
                 bpm: bpm.rounded(),
                 key: keyInfo["name"] ?? "C",
@@ -359,7 +361,7 @@ class AudioMemoViewModel: ObservableObject {
                 timeSignature: "\(timeSig["numerator"] ?? 4)/\(timeSig["denominator"] ?? 4)",
                 outputPath: outPath,
                 pitchMethod: pitchMethod,
-                notes: notes,
+                layers: [initialLayer],
                 ticksPerBeat: ticksPerBeat
             )
             
@@ -475,32 +477,34 @@ class AudioMemoViewModel: ObservableObject {
 
     func updateNotesTicks(for result: inout AnalysisResult) {
         let grid = result.ticksPerBeat / quantizeGrid.divisor
-        result.notes = result.notes.map { note in
-            let rawStartTick = note.startSec * result.bpm / 60.0 * Double(result.ticksPerBeat)
-            let rawEndTick = note.endSec * result.bpm / 60.0 * Double(result.ticksPerBeat)
-            
-            let startTick = Int((rawStartTick / Double(grid)).rounded() * Double(grid))
-            var endTick = Int((rawEndTick / Double(grid)).rounded() * Double(grid))
-            if endTick <= startTick {
-                endTick = startTick + grid
+        for idx in 0..<result.layers.count {
+            result.layers[idx].notes = result.layers[idx].notes.map { note in
+                let rawStartTick = note.startSec * result.bpm / 60.0 * Double(result.ticksPerBeat)
+                let rawEndTick = note.endSec * result.bpm / 60.0 * Double(result.ticksPerBeat)
+                
+                let startTick = Int((rawStartTick / Double(grid)).rounded() * Double(grid))
+                var endTick = Int((rawEndTick / Double(grid)).rounded() * Double(grid))
+                if endTick <= startTick {
+                    endTick = startTick + grid
+                }
+                
+                let targetPitch: Int
+                if restrictToScale {
+                    targetPitch = snapPitchToScale(pitch: note.originalPitch, key: result.key, mode: result.mode)
+                } else {
+                    targetPitch = note.originalPitch
+                }
+                
+                return MIDINote(
+                    pitch: targetPitch,
+                    originalPitch: note.originalPitch,
+                    startTick: startTick,
+                    endTick: endTick,
+                    velocity: note.velocity,
+                    startSec: note.startSec,
+                    endSec: note.endSec
+                )
             }
-            
-            let targetPitch: Int
-            if restrictToScale {
-                targetPitch = snapPitchToScale(pitch: note.originalPitch, key: result.key, mode: result.mode)
-            } else {
-                targetPitch = note.originalPitch
-            }
-            
-            return MIDINote(
-                pitch: targetPitch,
-                originalPitch: note.originalPitch,
-                startTick: startTick,
-                endTick: endTick,
-                velocity: note.velocity,
-                startSec: note.startSec,
-                endSec: note.endSec
-            )
         }
     }
 
@@ -642,6 +646,29 @@ class AudioMemoViewModel: ObservableObject {
             recents = Array(recents.prefix(5))
         }
         UserDefaults.standard.set(recents, forKey: "recentFiles")
+        loadRecentFiles()
+    }
+
+    func locateInFinder(url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func deleteRecentFile(url: URL) {
+        // Remove file from disk
+        do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } catch {
+            print("Failed to delete file from disk: \(error)")
+        }
+        
+        // Remove from recent files list
+        var recents = UserDefaults.standard.stringArray(forKey: "recentFiles") ?? []
+        if let idx = recents.firstIndex(of: url.path) {
+            recents.remove(at: idx)
+            UserDefaults.standard.set(recents, forKey: "recentFiles")
+        }
         loadRecentFiles()
     }
 

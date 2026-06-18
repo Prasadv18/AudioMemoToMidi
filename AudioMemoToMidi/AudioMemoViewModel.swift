@@ -237,15 +237,36 @@ class AudioMemoViewModel: ObservableObject {
         let bpm         = json["bpm"] as? Double ?? Double(manualBPM)
         let keyInfo     = json["key"] as? [String: String] ?? [:]
         let timeSig     = json["time_signature"] as? [String: Int] ?? [:]
-        let notesJSON   = json["notes"] as? [[String: Int]] ?? []
+        let notesJSON   = json["notes"] as? [[String: Any]] ?? []
         let ticksPerBeat = json["ticks_per_beat"] as? Int ?? 480
         let pitchMethod = json["pitch_method"] as? String ?? "unknown"
         let outPath     = json["output"] as? String ?? outputPath
 
         let notes = notesJSON.compactMap { n -> MIDINote? in
-            guard let pitch = n["pitch"], let start = n["start_tick"],
-                  let end = n["end_tick"], let vel = n["velocity"] else { return nil }
-            return MIDINote(pitch: pitch, startTick: start, endTick: end, velocity: vel)
+            guard let pitch = n["pitch"] as? Int,
+                  let start = n["start_tick"] as? Int,
+                  let end = n["end_tick"] as? Int,
+                  let vel = n["velocity"] as? Int else { return nil }
+            
+            let startSec: Double
+            if let secVal = n["start_sec"] as? Double {
+                startSec = secVal
+            } else if let secVal = n["start_sec"] as? Int {
+                startSec = Double(secVal)
+            } else {
+                startSec = Double(start) / (bpm / 60.0 * Double(ticksPerBeat))
+            }
+
+            let endSec: Double
+            if let secVal = n["end_sec"] as? Double {
+                endSec = secVal
+            } else if let secVal = n["end_sec"] as? Int {
+                endSec = Double(secVal)
+            } else {
+                endSec = Double(end) / (bpm / 60.0 * Double(ticksPerBeat))
+            }
+            
+            return MIDINote(pitch: pitch, startTick: start, endTick: end, velocity: vel, startSec: startSec, endSec: endSec)
         }
 
         let result = AnalysisResult(
@@ -269,31 +290,51 @@ class AudioMemoViewModel: ObservableObject {
 
     func startPlayback(result: AnalysisResult) {
         stopPlayback()
-        guard FileManager.default.fileExists(atPath: result.outputPath) else { return }
-        let midiURL = URL(fileURLWithPath: result.outputPath)
-        do {
-            midiPlayer = try AVMIDIPlayer(contentsOf: midiURL, soundBankURL: nil)
-            midiPlayer?.prepareToPlay()
-            midiPlayer?.play(nil)
-        } catch {
-            print("MIDI playback error: \(error)")
-            return
-        }
-
         isPlaying = true
-        let ticksPerSecond = result.bpm / 60.0 * Double(result.ticksPerBeat)
-        let totalTicks = result.notes.map { $0.endTick }.max() ?? 0
-
-        playbackTimer = Timer.publish(every: 0.05, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] _ in
-                guard let self = self else { return }
-                let currentTime = self.midiPlayer?.currentPosition ?? 0
-                self.playbackTick = Int(currentTime * ticksPerSecond)
-                if self.playbackTick >= totalTicks || self.midiPlayer?.isPlaying == false {
-                    self.stopPlayback()
+        statusMessage = "Preparing playback..."
+        
+        Task {
+            let success = await regenerateMIDIFile(for: result)
+            guard success else {
+                await MainActor.run {
+                    self.isPlaying = false
+                    self.statusMessage = "Playback prep failed"
                 }
+                return
             }
+            
+            await MainActor.run {
+                self.statusMessage = ""
+                guard FileManager.default.fileExists(atPath: result.outputPath) else {
+                    self.isPlaying = false
+                    return
+                }
+                let midiURL = URL(fileURLWithPath: result.outputPath)
+                do {
+                    self.midiPlayer = try AVMIDIPlayer(contentsOf: midiURL, soundBankURL: nil)
+                    self.midiPlayer?.prepareToPlay()
+                    self.midiPlayer?.play(nil)
+                } catch {
+                    print("MIDI playback error: \(error)")
+                    self.isPlaying = false
+                    return
+                }
+                
+                let ticksPerSecond = result.bpm / 60.0 * Double(result.ticksPerBeat)
+                let totalTicks = result.notes.map { $0.endTick }.max() ?? 0
+                
+                self.playbackTimer = Timer.publish(every: 0.05, on: .main, in: .common)
+                    .autoconnect()
+                    .sink { [weak self] _ in
+                        guard let self = self else { return }
+                        let currentTime = self.midiPlayer?.currentPosition ?? 0
+                        self.playbackTick = Int(currentTime * ticksPerSecond)
+                        if self.playbackTick >= totalTicks || self.midiPlayer?.isPlaying == false {
+                            self.stopPlayback()
+                        }
+                    }
+            }
+        }
     }
 
     func pausePlayback() {
@@ -313,13 +354,115 @@ class AudioMemoViewModel: ObservableObject {
 
     // MARK: - Save
 
-    func saveMIDI(from sourcePath: String) {
+    func saveMIDI(from result: AnalysisResult) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "mid") ?? .data]
         panel.nameFieldStringValue = "memo_output.mid"
+        
         if panel.runModal() == .OK, let destURL = panel.url {
-            try? FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: destURL)
+            statusMessage = "Saving MIDI..."
+            Task {
+                let success = await regenerateMIDIFile(for: result)
+                await MainActor.run {
+                    self.statusMessage = ""
+                    if success {
+                        try? FileManager.default.removeItem(at: destURL)
+                        try? FileManager.default.copyItem(at: URL(fileURLWithPath: result.outputPath), to: destURL)
+                    }
+                }
+            }
         }
+    }
+
+    // MARK: - In-Memory Quantization & Fast MIDI Writer
+
+    func updateNotesTicks(for result: inout AnalysisResult) {
+        let grid = result.ticksPerBeat / quantizeGrid.divisor
+        result.notes = result.notes.map { note in
+            let rawStartTick = note.startSec * result.bpm / 60.0 * Double(result.ticksPerBeat)
+            let rawEndTick = note.endSec * result.bpm / 60.0 * Double(result.ticksPerBeat)
+            
+            let startTick = Int((rawStartTick / Double(grid)).rounded() * Double(grid))
+            var endTick = Int((rawEndTick / Double(grid)).rounded() * Double(grid))
+            if endTick <= startTick {
+                endTick = startTick + grid
+            }
+            
+            return MIDINote(
+                pitch: note.pitch,
+                startTick: startTick,
+                endTick: endTick,
+                velocity: note.velocity,
+                startSec: note.startSec,
+                endSec: note.endSec
+            )
+        }
+    }
+
+    func regenerateMIDIFile(for result: AnalysisResult) async -> Bool {
+        guard let scriptPath = findAnalyzeScript(),
+              let pythonPath = findPython() else {
+            return false
+        }
+        
+        let tempJsonURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("midi_data_\(UUID().uuidString).json")
+        
+        var notesArray: [[String: Any]] = []
+        for note in result.notes {
+            notesArray.append([
+                "pitch": note.pitch,
+                "start_tick": note.startTick,
+                "end_tick": note.endTick,
+                "velocity": note.velocity
+            ])
+        }
+        
+        let payload: [String: Any] = [
+            "bpm": result.bpm,
+            "key_name": result.key,
+            "key_mode": result.mode,
+            "time_signature": result.timeSignature,
+            "ticks_per_beat": result.ticksPerBeat,
+            "notes": notesArray
+        ]
+        
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: .prettyPrinted) else {
+            return false
+        }
+        
+        do {
+            try jsonData.write(to: tempJsonURL)
+        } catch {
+            print("Failed to write temporary JSON: \(error)")
+            return false
+        }
+        
+        let args = [scriptPath, "--write-midi-json", tempJsonURL.path, result.outputPath]
+        
+        let success = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: pythonPath)
+                process.arguments = args
+                
+                var env = ProcessInfo.processInfo.environment
+                env["PYTHONWARNINGS"] = "ignore"
+                process.environment = env
+                
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    continuation.resume(returning: process.terminationStatus == 0)
+                } catch {
+                    print("Subprocess error: \(error)")
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+        
+        try? FileManager.default.removeItem(at: tempJsonURL)
+        return success
     }
 
     func reset() {

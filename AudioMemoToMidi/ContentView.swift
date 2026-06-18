@@ -677,6 +677,8 @@ struct PianoRollView: View {
     let result: AnalysisResult
     @ObservedObject var viewModel: AudioMemoViewModel
 
+    @State private var hoveredNote: MIDINote? = nil
+
     private let keyWidth: CGFloat = 36
     private let noteHeight: CGFloat = 10
     private let headerHeight: CGFloat = 24
@@ -776,6 +778,17 @@ struct PianoRollView: View {
                             .onTapGesture {
                                 viewModel.playSingleNote(pitch: note.pitch)
                             }
+                            .onHover { hovering in
+                                withAnimation(.easeOut(duration: 0.12)) {
+                                    if hovering {
+                                        hoveredNote = note
+                                    } else {
+                                        if hoveredNote?.id == note.id {
+                                            hoveredNote = nil
+                                        }
+                                    }
+                                }
+                            }
                     }
 
                     // ── Playback cursor ──────────────────────────────────
@@ -809,6 +822,41 @@ struct PianoRollView: View {
                 .frame(width: max(rollWidth + keyWidth, keyWidth + CGFloat(totalTicks) * tickScale),
                        height: totalHeight)
             }
+            .overlay(
+                Group {
+                    if let note = hoveredNote {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "info.circle.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(Color(hex: "9B7FE8"))
+                                Text("\(noteName(note.pitch)) (\(note.pitch))")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white)
+                            }
+                            Divider().background(Color(hex: "2D2E45"))
+                            Text("Start: \(String(format: "%.2fs", note.startSec))")
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundColor(Color(hex: "9CA3AF"))
+                            Text("Length: \(String(format: "%.2fs", note.endSec - note.startSec))")
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundColor(Color(hex: "9CA3AF"))
+                            Text("Velocity: \(note.velocity)")
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundColor(Color(hex: "9CA3AF"))
+                        }
+                        .padding(8)
+                        .frame(width: 110)
+                        .background(Color(hex: "13141C").opacity(0.85))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: "2D2E45"), lineWidth: 1))
+                        .cornerRadius(6)
+                        .padding(10)
+                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: hoveredNote?.id),
+                alignment: .topTrailing
+            )
         }
     }
 }

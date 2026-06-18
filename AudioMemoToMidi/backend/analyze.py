@@ -119,6 +119,7 @@ def analyze_audio(input_path, output_midi_path, manual_bpm=None, quantize_diviso
             os.unlink(tmp_path)
             key = score.analyze('key')
             key_name, key_mode = str(key.tonic.name), key.mode
+            key_name = key_name.replace('-', 'b')  # Fix flat key signature naming crash (e.g. B- -> Bb)
         else:
             key_name, key_mode = chromagram_key_detect(y, sr)
     except Exception as e:
@@ -170,7 +171,9 @@ def analyze_audio(input_path, output_midi_path, manual_bpm=None, quantize_diviso
                 "pitch": pitch,
                 "start_tick": start_tick,
                 "end_tick": end_tick,
-                "velocity": vel
+                "velocity": vel,
+                "start_sec": start,
+                "end_sec": end
             })
 
         events.sort(key=lambda x: (x[1], 0 if x[0] == 'note_off' else 1))
@@ -195,8 +198,14 @@ def analyze_audio(input_path, output_midi_path, manual_bpm=None, quantize_diviso
                     if prev_pitch is not None:
                         note_track.append(Message('note_off', note=prev_pitch, velocity=0,
                                                   time=max(0, tick - prev_tick)))
-                        midi_notes_out.append({"pitch": prev_pitch, "start_tick": prev_tick,
-                                               "end_tick": tick, "velocity": 80})
+                        midi_notes_out.append({
+                            "pitch": prev_pitch,
+                            "start_tick": prev_tick,
+                            "end_tick": tick,
+                            "velocity": 80,
+                            "start_sec": prev_tick / (bpm / 60.0 * TICKS_PER_BEAT) if bpm > 0 else 0,
+                            "end_sec": tick / (bpm / 60.0 * TICKS_PER_BEAT) if bpm > 0 else 0
+                        })
                     note_track.append(Message('note_on', note=mp, velocity=80, time=0))
                     prev_pitch, prev_tick = mp, tick
         if prev_pitch is not None:
@@ -236,20 +245,90 @@ def chromagram_key_detect(y, sr):
     return key, mode
 
 
+def write_midi_from_json(json_path, output_midi_path):
+    """Fast-path MIDI writer that skips heavy TensorFlow/Librosa imports."""
+    import json
+    with open(json_path, 'r') as f:
+        data = json.load(f)
+    
+    bpm = float(data["bpm"])
+    key_name = data["key_name"].replace('-', 'b')
+    key_mode = data["key_mode"]
+    time_sig = data.get("time_signature", "4/4")
+    try:
+        num, den = map(int, time_sig.split('/'))
+    except Exception:
+        num, den = 4, 4
+    
+    ticks_per_beat = data.get("ticks_per_beat", 480)
+    notes = data.get("notes", [])
+    
+    import mido
+    from mido import MidiFile, MidiTrack, Message, MetaMessage
+    
+    mid = MidiFile(type=1, ticks_per_beat=ticks_per_beat)
+    
+    # Meta track
+    meta_track = MidiTrack()
+    mid.tracks.append(meta_track)
+    us_per_beat = int(60_000_000 / bpm)
+    meta_track.append(MetaMessage('set_tempo', tempo=us_per_beat, time=0))
+    meta_track.append(MetaMessage('time_signature',
+        numerator=num, denominator=den,
+        clocks_per_click=24, notated_32nd_notes_per_beat=8, time=0))
+    meta_track.append(MetaMessage('key_signature',
+        key=f"{key_name}{'m' if key_mode == 'minor' else ''}", time=0))
+    meta_track.append(MetaMessage('track_name', name='Metadata', time=0))
+    meta_track.append(MetaMessage('end_of_track', time=0))
+    
+    # Note track
+    note_track = MidiTrack()
+    mid.tracks.append(note_track)
+    note_track.append(MetaMessage('track_name', name='Melody', time=0))
+    
+    events = []
+    for n in notes:
+        start_tick = int(n["start_tick"])
+        end_tick = int(n["end_tick"])
+        pitch = int(n["pitch"])
+        velocity = int(n["velocity"])
+        
+        events.append(('note_on',  start_tick, pitch, velocity))
+        events.append(('note_off', end_tick,   pitch, 0))
+        
+    events.sort(key=lambda x: (x[1], 0 if x[0] == 'note_off' else 1))
+    current_tick = 0
+    for (etype, tick, pitch, vel) in events:
+        note_track.append(Message(etype, note=pitch, velocity=vel,
+                                  time=max(0, tick - current_tick)))
+        current_tick = tick
+        
+    note_track.append(MetaMessage('end_of_track', time=0))
+    mid.save(output_midi_path)
+    print(f"  ✅ Saved MIDI via fast-path: {output_midi_path} ({len(notes)} notes)", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("input")
+    parser.add_argument("input", nargs="?", default=None)
     parser.add_argument("output")
     parser.add_argument("--bpm",      type=float, default=None)
     parser.add_argument("--quantize", type=int,   default=2)
+    parser.add_argument("--write-midi-json", type=str, default=None)
     args = parser.parse_args()
 
-    if not os.path.exists(args.input):
-        print(f"❌ File not found: {args.input}")
-        sys.exit(1)
+    if args.write_midi_json:
+        write_midi_from_json(args.write_midi_json, args.output)
+    else:
+        if not args.input:
+            print("❌ Input file required when not using --write-midi-json")
+            sys.exit(1)
+        if not os.path.exists(args.input):
+            print(f"❌ File not found: {args.input}")
+            sys.exit(1)
 
-    results = analyze_audio(args.input, args.output,
-                             manual_bpm=args.bpm,
-                             quantize_divisor=args.quantize)
-    print("\n📊 RESULTS JSON:")
-    print(json.dumps(results, indent=2, cls=NumpyEncoder))
+        results = analyze_audio(args.input, args.output,
+                                 manual_bpm=args.bpm,
+                                 quantize_divisor=args.quantize)
+        print("\n📊 RESULTS JSON:")
+        print(json.dumps(results, indent=2, cls=NumpyEncoder))

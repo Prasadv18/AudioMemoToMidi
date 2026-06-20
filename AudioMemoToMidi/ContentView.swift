@@ -28,7 +28,11 @@ struct ContentView: View {
                     case .idle:
                         IdleView(viewModel: viewModel)
                     case .recording:
-                        RecordingView(viewModel: viewModel)
+                        if viewModel.isOverdubbing {
+                            ResultView(viewModel: viewModel)
+                        } else {
+                            RecordingView(viewModel: viewModel)
+                        }
                     case .analyzing:
                         AnalyzingView(progress: viewModel.analysisProgress,
                                       status: viewModel.statusMessage)
@@ -442,8 +446,19 @@ struct RecordingView: View {
                     .padding(.bottom, 6)
                 }
 
-                Text("Recording...")
-                    .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                if viewModel.isCountingIn {
+                    VStack(spacing: 8) {
+                        Text("Get Ready...")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(Color(hex: "9CA3AF"))
+                        Text("COUNT-IN: \(viewModel.countInString)")
+                            .font(.system(size: 24, weight: .black, design: .monospaced))
+                            .foregroundColor(Color(hex: "F59E0B"))
+                    }
+                } else {
+                    Text("Recording...")
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                }
                 
                 if viewModel.isMetronomeDuringRecordingEnabled {
                     let currentBeatOfBar = (viewModel.recordingBeatCount - 1) % 4
@@ -466,7 +481,11 @@ struct RecordingView: View {
                 Text(formattedTime)
                     .font(.system(size: 26, weight: .thin, design: .monospaced))
                     .foregroundColor(Color(hex: "EF4444"))
-                    .onReceive(timer) { _ in elapsed += 0.1 }
+                    .onReceive(timer) { _ in
+                        if !viewModel.isCountingIn {
+                            elapsed += 0.1
+                        }
+                    }
                 Text("Hum your melody or tap your rhythm")
                     .font(.system(size: 12)).foregroundColor(Color(hex: "6B7280"))
             }
@@ -609,6 +628,50 @@ struct ResultView: View {
                 }
 
                 Spacer()
+                
+                if viewModel.isCountingIn {
+                    HStack(spacing: 8) {
+                        Image(systemName: "timer")
+                            .font(.system(size: 11))
+                            .foregroundColor(Color(hex: "F59E0B"))
+                        Text("COUNT-IN:")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(Color(hex: "F59E0B"))
+                        Text(viewModel.countInString)
+                            .font(.system(size: 14, weight: .black, design: .monospaced))
+                            .foregroundColor(.white)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color(hex: "261C0D"))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(hex: "F59E0B").opacity(0.4), lineWidth: 1))
+                    .cornerRadius(10)
+                } else if case .recording = viewModel.state {
+                    HStack(spacing: 8) {
+                        Circle().fill(Color(hex: "EF4444")).frame(width: 8, height: 8)
+                        Text("RECORDING HARMONY...")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(Color(hex: "EF4444"))
+                        
+                        if viewModel.isMetronomeDuringRecordingEnabled {
+                            let currentBeatOfBar = (viewModel.recordingBeatCount - 1) % 4
+                            HStack(spacing: 6) {
+                                ForEach(0..<4) { beatIdx in
+                                    Circle()
+                                        .fill(currentBeatOfBar == beatIdx
+                                              ? (beatIdx == 0 ? Color(hex: "10B981") : Color(hex: "EF4444"))
+                                              : Color(hex: "1F2937"))
+                                        .frame(width: 8, height: 8)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color(hex: "260D0D"))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(hex: "EF4444").opacity(0.4), lineWidth: 1))
+                    .cornerRadius(10)
+                }
+                
+                Spacer()
 
                 // Playback & Layering
                 HStack(spacing: 8) {
@@ -629,22 +692,41 @@ struct ResultView: View {
                     .buttonStyle(.plain)
                     .help("Eraser Tool: Click notes on the piano roll to delete them")
 
-                    Button(action: {
-                        viewModel.startOverdub(with: result)
-                    }) {
-                        HStack(spacing: 4) {
-                            Circle().fill(Color(hex: "EF4444")).frame(width: 6, height: 6)
-                            Text("Add Layer")
-                                .font(.system(size: 11, weight: .semibold))
+                    if case .recording = viewModel.state {
+                        Button(action: {
+                            viewModel.stopRecording()
+                        }) {
+                            HStack(spacing: 4) {
+                                RoundedRectangle(cornerRadius: 1).fill(.white).frame(width: 6, height: 6)
+                                Text("Stop Rec")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(Color(hex: "3D1B1B"))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "EF4444"), lineWidth: 1))
+                            .cornerRadius(8)
+                            .foregroundColor(.white)
                         }
-                        .padding(.horizontal, 10).padding(.vertical, 8)
-                        .background(Color(hex: "1F1A1A"))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "4D2424"), lineWidth: 1))
-                        .cornerRadius(8)
-                        .foregroundColor(.white)
+                        .buttonStyle(.plain)
+                        .help("Stop recording and compile the track")
+                    } else {
+                        Button(action: {
+                            viewModel.startOverdub(with: result)
+                        }) {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color(hex: "EF4444")).frame(width: 6, height: 6)
+                                Text("Add Layer")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(Color(hex: "1F1A1A"))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "4D2424"), lineWidth: 1))
+                            .cornerRadius(8)
+                            .foregroundColor(.white)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Record a harmony layer on top of this MIDI")
                     }
-                    .buttonStyle(.plain)
-                    .help("Record a harmony layer on top of this MIDI")
                 }
 
                 Divider().frame(height: 36).background(Color(hex: "2D2E45"))

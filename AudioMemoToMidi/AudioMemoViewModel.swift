@@ -14,6 +14,8 @@ class AudioMemoViewModel: ObservableObject {
     @Published var isOverdubbing = false
     @Published var activeResult: AnalysisResult? = nil
     @Published var isEraserMode = false
+    @Published var isCountingIn = false
+    @Published var countInString = ""
 
     // Settings
     @Published var quantizeGrid: QuantizeGrid = .eighth
@@ -114,7 +116,53 @@ class AudioMemoViewModel: ObservableObject {
 
     // MARK: - Recording
 
-    func startRecording() {
+    func triggerRecording(isOverdub: Bool, baseResult: AnalysisResult? = nil) {
+        self.isOverdubbing = isOverdub
+        self.overdubBaseResult = baseResult
+        
+        let bpm = baseResult?.bpm ?? Double(manualBPM)
+        let timeSigStr = baseResult?.timeSignature ?? "4/4"
+        let components = timeSigStr.components(separatedBy: "/")
+        let numerator = components.first.flatMap(Int.init) ?? 4
+        let totalBeats = 2 * numerator
+        
+        state = .recording
+        isCountingIn = true
+        
+        let interval = 60.0 / bpm
+        var countInBeatIndex = 0
+        
+        self.countInString = "1 . 1"
+        self.recordingBeatCount = 1
+        self.playClickSound(isDownbeat: true)
+        
+        recordingMetronomeTimer?.cancel()
+        recordingMetronomeTimer = Timer.publish(every: interval, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                guard let self = self else { return }
+                countInBeatIndex += 1
+                
+                if countInBeatIndex < totalBeats {
+                    let bar = (countInBeatIndex / numerator) + 1
+                    let beat = (countInBeatIndex % numerator) + 1
+                    self.countInString = "\(bar) . \(beat)"
+                    self.recordingBeatCount = countInBeatIndex + 1
+                    
+                    let isDown = (countInBeatIndex % numerator == 0)
+                    self.playClickSound(isDownbeat: isDown)
+                } else {
+                    self.recordingMetronomeTimer?.cancel()
+                    self.recordingMetronomeTimer = nil
+                    self.isCountingIn = false
+                    self.countInString = ""
+                    
+                    self.startActualRecording(bpm: bpm, numerator: numerator, interval: interval)
+                }
+            }
+    }
+
+    private func startActualRecording(bpm: Double, numerator: Int, interval: Double) {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("memo_\(UUID().uuidString).wav")
         recordingURL = url
@@ -130,20 +178,21 @@ class AudioMemoViewModel: ObservableObject {
             audioRecorder = try AVAudioRecorder(url: url, settings: settings)
             audioRecorder?.prepareToRecord()
             audioRecorder?.record()
-            state = .recording
             
-            // Metronome Click Track during recording
+            if isOverdubbing, let baseResult = overdubBaseResult {
+                startPlayback(result: baseResult)
+            }
+            
             recordingBeatCount = 0
             if isMetronomeDuringRecordingEnabled {
-                let interval = 60.0 / Double(manualBPM)
-                playClickSound(isDownbeat: true)
-                recordingBeatCount = 1
+                self.playClickSound(isDownbeat: true)
+                self.recordingBeatCount = 1
                 
                 recordingMetronomeTimer = Timer.publish(every: interval, on: .main, in: .common)
                     .autoconnect()
                     .sink { [weak self] _ in
                         guard let self = self else { return }
-                        self.playClickSound(isDownbeat: self.recordingBeatCount % 4 == 0)
+                        self.playClickSound(isDownbeat: self.recordingBeatCount % numerator == 0)
                         self.recordingBeatCount += 1
                     }
             }
@@ -152,21 +201,20 @@ class AudioMemoViewModel: ObservableObject {
         }
     }
 
+    func startRecording() {
+        triggerRecording(isOverdub: false)
+    }
+
     func startOverdub(with baseResult: AnalysisResult) {
-        self.overdubBaseResult = baseResult
-        self.isOverdubbing = true
-        
-        // Start recording
-        startRecording()
-        
-        // Start playing the existing result as guide track
-        startPlayback(result: baseResult)
+        triggerRecording(isOverdub: true, baseResult: baseResult)
     }
 
     func stopRecording() {
         recordingMetronomeTimer?.cancel()
         recordingMetronomeTimer = nil
         recordingBeatCount = 0
+        isCountingIn = false
+        countInString = ""
         
         if isPlaying {
             stopPlayback()
@@ -174,8 +222,18 @@ class AudioMemoViewModel: ObservableObject {
         
         audioRecorder?.stop()
         audioRecorder = nil
-        if let url = recordingURL {
+        
+        if let url = recordingURL, FileManager.default.fileExists(atPath: url.path) {
             analyzeAudio(at: url)
+        } else {
+            if isOverdubbing, let base = overdubBaseResult {
+                state = .done(base)
+                activeResult = base
+            } else {
+                state = .idle
+            }
+            isOverdubbing = false
+            overdubBaseResult = nil
         }
     }
 

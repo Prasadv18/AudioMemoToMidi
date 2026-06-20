@@ -26,6 +26,9 @@ struct AudioLayer: Identifiable {
     var notes: [MIDINote]
     var transposeOctaves: Int = 0 // -2 to +2 octaves
     var isActive: Bool = true
+    var audioURL: URL? = nil
+    var isAudioMuted: Bool = false
+    var isMidiMuted: Bool = false
 }
 
 struct AnalysisResult: Identifiable {
@@ -40,7 +43,7 @@ struct AnalysisResult: Identifiable {
     let ticksPerBeat: Int
 
     var notes: [MIDINote] {
-        layers.filter { $0.isActive }.flatMap { layer in
+        layers.filter { $0.isActive && !$0.isMidiMuted }.flatMap { layer in
             layer.notes.map { note in
                 var transNote = note
                 transNote.pitch = max(0, min(127, note.pitch + layer.transposeOctaves * 12))

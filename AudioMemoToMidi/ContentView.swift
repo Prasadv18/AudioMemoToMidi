@@ -32,8 +32,8 @@ struct ContentView: View {
                     case .analyzing:
                         AnalyzingView(progress: viewModel.analysisProgress,
                                       status: viewModel.statusMessage)
-                    case .done(let result):
-                        ResultView(result: result, viewModel: viewModel)
+                    case .done:
+                        ResultView(viewModel: viewModel)
                     case .error(let msg):
                         ErrorView(message: msg) { viewModel.reset() }
                     }
@@ -444,6 +444,25 @@ struct RecordingView: View {
 
                 Text("Recording...")
                     .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                
+                if viewModel.isMetronomeDuringRecordingEnabled {
+                    let currentBeatOfBar = (viewModel.recordingBeatCount - 1) % 4
+                    HStack(spacing: 12) {
+                        ForEach(0..<4) { beatIdx in
+                            Circle()
+                                .fill(currentBeatOfBar == beatIdx
+                                      ? (beatIdx == 0 ? Color(hex: "10B981") : Color(hex: "EF4444"))
+                                      : Color(hex: "1F2937"))
+                                .frame(width: 10, height: 10)
+                                .shadow(color: currentBeatOfBar == beatIdx 
+                                        ? (beatIdx == 0 ? Color(hex: "10B981").opacity(0.8) : Color(hex: "EF4444").opacity(0.8)) 
+                                        : Color.clear, radius: 4)
+                                .animation(.spring(response: 0.15, dampingFraction: 0.6), value: currentBeatOfBar)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+
                 Text(formattedTime)
                     .font(.system(size: 26, weight: .thin, design: .monospaced))
                     .foregroundColor(Color(hex: "EF4444"))
@@ -519,16 +538,23 @@ struct WaveformBar: View {
 // MARK: - Result View (with Piano Roll)
 
 struct ResultView: View {
-    @State var result: AnalysisResult
     @ObservedObject var viewModel: AudioMemoViewModel
 
+    private var resultBinding: Binding<AnalysisResult> {
+        Binding(
+            get: { self.viewModel.activeResult ?? AnalysisResult(bpm: 120, key: "C", mode: "major", timeSignature: "4/4", outputPath: "", pitchMethod: "", layers: [], ticksPerBeat: 480) },
+            set: { self.viewModel.activeResult = $0 }
+        )
+    }
+
     var body: some View {
+        let result = resultBinding.wrappedValue
         VStack(spacing: 16) {
             // Top bar: stats + actions
             HStack(alignment: .center, spacing: 12) {
                 // BPM (editable) + Metronome Toggle
                 HStack(spacing: 4) {
-                    BPMEditor(bpm: $result.bpm)
+                    BPMEditor(bpm: resultBinding.bpm)
                     
                     Button(action: {
                         viewModel.isClickTrackEnabled.toggle()
@@ -547,7 +573,7 @@ struct ResultView: View {
 
                 // Key & Mode (editable) + Preview Scale Button
                 HStack(spacing: 4) {
-                    KeyEditor(key: $result.key, mode: $result.mode)
+                    KeyEditor(key: resultBinding.key, mode: resultBinding.mode)
                     
                     Button(action: {
                         viewModel.previewScale(key: result.key, mode: result.mode)
@@ -565,22 +591,10 @@ struct ResultView: View {
                 }
 
                 // Time Signature (editable)
-                TimeSignatureEditor(timeSignature: $result.timeSignature)
+                TimeSignatureEditor(timeSignature: resultBinding.timeSignature)
 
-                // Quantize picker (editable on the fly!)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("QUANTIZE")
-                        .font(.system(size: 8, weight: .medium, design: .monospaced))
-                        .tracking(1.5)
-                        .foregroundColor(Color(hex: "6B7280"))
-                    Picker("", selection: $viewModel.quantizeGrid) {
-                        ForEach(QuantizeGrid.allCases, id: \.self) { g in
-                            Text(g.rawValue).tag(g)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 140)
-                }
+                // Quantize dropdown Menu
+                QuantizeEditor(quantizeGrid: $viewModel.quantizeGrid)
 
                 // Diatonic Snap toggle
                 VStack(alignment: .leading, spacing: 4) {
@@ -600,6 +614,21 @@ struct ResultView: View {
                 HStack(spacing: 8) {
                     PlaybackControls(viewModel: viewModel, result: result)
                     
+                    // Eraser Tool
+                    Button(action: {
+                        viewModel.isEraserMode.toggle()
+                    }) {
+                        Image(systemName: viewModel.isEraserMode ? "eraser.line.dashed.fill" : "eraser.line.dashed")
+                            .font(.system(size: 13))
+                            .frame(width: 32, height: 32)
+                            .background(viewModel.isEraserMode ? Color(hex: "3D2424") : Color(hex: "13141C"))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(viewModel.isEraserMode ? Color(hex: "EF4444") : Color(hex: "1F2130"), lineWidth: 1))
+                            .cornerRadius(6)
+                            .foregroundColor(viewModel.isEraserMode ? Color(hex: "EF4444") : Color(hex: "9CA3AF"))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Eraser Tool: Click notes on the piano roll to delete them")
+
                     Button(action: {
                         viewModel.startOverdub(with: result)
                     }) {
@@ -656,7 +685,7 @@ struct ResultView: View {
                     ScrollView {
                         VStack(spacing: 10) {
                             ForEach(0..<result.layers.count, id: \.self) { idx in
-                                LayerCard(idx: idx, result: $result, viewModel: viewModel)
+                                LayerCard(idx: idx, result: resultBinding, viewModel: viewModel)
                             }
                         }
                     }
@@ -665,7 +694,7 @@ struct ResultView: View {
                     
                     Divider().background(Color(hex: "2D2E45"))
                     
-                    RegionEditorCard(result: $result, viewModel: viewModel)
+                    RegionEditorCard(result: resultBinding, viewModel: viewModel)
                 }
                 .frame(width: 200)
                 .padding(.vertical, 8)
@@ -680,19 +709,34 @@ struct ResultView: View {
             }
         }
         .onChange(of: result.bpm) { _ in
-            viewModel.updateNotesTicks(for: &result)
+            if var r = viewModel.activeResult {
+                viewModel.updateNotesTicks(for: &r)
+                viewModel.activeResult = r
+            }
         }
         .onChange(of: result.key) { _ in
-            viewModel.updateNotesTicks(for: &result)
+            if var r = viewModel.activeResult {
+                viewModel.updateNotesTicks(for: &r)
+                viewModel.activeResult = r
+            }
         }
         .onChange(of: result.mode) { _ in
-            viewModel.updateNotesTicks(for: &result)
+            if var r = viewModel.activeResult {
+                viewModel.updateNotesTicks(for: &r)
+                viewModel.activeResult = r
+            }
         }
         .onChange(of: viewModel.quantizeGrid) { _ in
-            viewModel.updateNotesTicks(for: &result)
+            if var r = viewModel.activeResult {
+                viewModel.updateNotesTicks(for: &r)
+                viewModel.activeResult = r
+            }
         }
         .onChange(of: viewModel.restrictToScale) { _ in
-            viewModel.updateNotesTicks(for: &result)
+            if var r = viewModel.activeResult {
+                viewModel.updateNotesTicks(for: &r)
+                viewModel.activeResult = r
+            }
         }
     }
 }
@@ -818,6 +862,36 @@ struct TimeSignatureEditor: View {
                 }
             }
             .frame(minWidth: 60)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(Color(hex: "13141C"))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Quantize Editor
+
+struct QuantizeEditor: View {
+    @Binding var quantizeGrid: QuantizeGrid
+
+    var body: some View {
+        Menu {
+            ForEach(QuantizeGrid.allCases, id: \.self) { grid in
+                Button(grid.rawValue) { quantizeGrid = grid }
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Text("QUANTIZE").font(.system(size: 8, weight: .medium)).tracking(1.5).foregroundColor(Color(hex: "6B7280"))
+                HStack(spacing: 2) {
+                    Image(systemName: "grid").font(.system(size: 9, weight: .light)).foregroundColor(Color(hex: "5E6AD2"))
+                    Text(quantizeGrid.rawValue)
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+            }
+            .frame(minWidth: 70)
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(Color(hex: "13141C"))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "1F2130"), lineWidth: 1))
@@ -1080,25 +1154,58 @@ struct LayerCard: View {
         if idx < result.layers.count {
             let layer = result.layers[idx]
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 8) {
+                    // Power Button (Track Enable/Disable)
                     Button(action: {
                         result.layers[idx].isActive.toggle()
                         viewModel.updateNotesTicks(for: &result)
                     }) {
-                        Image(systemName: layer.isActive ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        Image(systemName: layer.isActive ? "power" : "power.circle")
                             .font(.system(size: 10))
-                            .foregroundColor(layer.isActive ? Color(hex: "5E6AD2") : Color(hex: "6B7280"))
+                            .foregroundColor(layer.isActive ? Color(hex: "10B981") : Color(hex: "6B7280"))
                             .frame(width: 20, height: 20)
                     }
                     .buttonStyle(.plain)
+                    .help(layer.isActive ? "Disable Track" : "Enable Track")
                     
-                    Text(layer.name)
+                    // Track Name TextField (Inline Renaming)
+                    TextField("Track Name", text: $result.layers[idx].name)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(layer.isActive ? .white : Color(hex: "6B7280"))
-                        .lineLimit(1)
+                        .textFieldStyle(.plain)
+                        .frame(maxWidth: 80)
                     
                     Spacer()
                     
+                    // Mute Audio (Original Audio Player)
+                    Button(action: {
+                        viewModel.toggleAudioMute(layerId: layer.id)
+                    }) {
+                        Image(systemName: layer.isAudioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 9))
+                            .foregroundColor(layer.isAudioMuted ? Color(hex: "6B7280") : Color(hex: "10B981"))
+                            .frame(width: 20, height: 20)
+                            .background(Color(hex: "1A1B23"))
+                            .cornerRadius(4)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mute/Unmute original audio")
+
+                    // Mute MIDI (Mute synthesized piano roll)
+                    Button(action: {
+                        viewModel.toggleMidiMute(layerId: layer.id)
+                    }) {
+                        Image(systemName: layer.isMidiMuted ? "music.note.slash" : "music.note")
+                            .font(.system(size: 9))
+                            .foregroundColor(layer.isMidiMuted ? Color(hex: "6B7280") : Color(hex: "5E6AD2"))
+                            .frame(width: 20, height: 20)
+                            .background(Color(hex: "1A1B23"))
+                            .cornerRadius(4)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mute/Unmute MIDI notes")
+                    
+                    // Track Delete Button
                     if result.layers.count > 1 {
                         Button(action: {
                             result.layers.remove(at: idx)
@@ -1113,6 +1220,7 @@ struct LayerCard: View {
                     }
                 }
                 
+                // Octave selector
                 HStack(spacing: 4) {
                     Text("OCTAVE:")
                         .font(.system(size: 8, weight: .medium, design: .monospaced))
@@ -1261,6 +1369,8 @@ struct NoteBlockView: View {
     @ObservedObject var viewModel: AudioMemoViewModel
     @Binding var hoveredNote: MIDINote?
     
+    @State private var isHovered = false
+    
     var transposedPitch: Int {
         max(0, min(127, note.pitch + transposeOctaves * 12))
     }
@@ -1279,14 +1389,19 @@ struct NoteBlockView: View {
     
     var body: some View {
         RoundedRectangle(cornerRadius: 2)
-            .fill(layerColor)
+            .fill(viewModel.isEraserMode && isHovered ? Color(hex: "EF4444") : layerColor)
             .opacity(0.85)
             .frame(width: w, height: noteHeight - 1.5)
             .offset(x: x, y: y + 0.75)
             .onTapGesture {
-                viewModel.playSingleNote(pitch: transposedPitch)
+                if viewModel.isEraserMode {
+                    viewModel.deleteNote(noteId: note.id)
+                } else {
+                    viewModel.playSingleNote(pitch: transposedPitch)
+                }
             }
             .onHover { hovering in
+                isHovered = hovering
                 withAnimation(.easeOut(duration: 0.12)) {
                     if hovering {
                         hoveredNote = MIDINote(

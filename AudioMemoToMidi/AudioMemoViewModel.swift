@@ -12,6 +12,8 @@ class AudioMemoViewModel: ObservableObject {
     @Published var analysisProgress: Double = 0
     @Published var statusMessage: String = ""
     @Published var isOverdubbing = false
+    @Published var activeResult: AnalysisResult? = nil
+    @Published var isEraserMode = false
 
     // Settings
     @Published var quantizeGrid: QuantizeGrid = .eighth
@@ -31,9 +33,35 @@ class AudioMemoViewModel: ObservableObject {
     // Phase 3 Accuracy Settings
     @Published var isMetronomeDuringRecordingEnabled = false
     @Published var pitchSensitivity: Double = 0.5
+    @Published var recordingBeatCount = 0
 
     init() {
         loadRecentFiles()
+        registerNotificationObservers()
+    }
+    
+    private func registerNotificationObservers() {
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("OpenFilePicker"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.openFilePicker()
+            }
+        }
+        
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("AnalyzeFile"),
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            if let path = notification.object as? String {
+                Task { @MainActor in
+                    self?.analyzeAudio(at: URL(fileURLWithPath: path))
+                }
+            }
+        }
     }
 
     // MARK: - Private
@@ -41,9 +69,9 @@ class AudioMemoViewModel: ObservableObject {
     private var recordingURL: URL?
     private var analysisTask: Task<Void, Never>?
     private var midiPlayer: AVMIDIPlayer?
+    private var audioPlayers: [UUID: AVAudioPlayer] = [:]
     private var playbackTimer: AnyCancellable?
     private var recordingMetronomeTimer: AnyCancellable?
-    private var recordingBeatCount = 0
     private var overdubBaseResult: AnalysisResult?
 
     // Sampler for real-time auditory previews
@@ -138,6 +166,7 @@ class AudioMemoViewModel: ObservableObject {
     func stopRecording() {
         recordingMetronomeTimer?.cancel()
         recordingMetronomeTimer = nil
+        recordingBeatCount = 0
         
         if isPlaying {
             stopPlayback()
@@ -342,7 +371,11 @@ class AudioMemoViewModel: ObservableObject {
             self.overdubBaseResult = nil
             
             let layerNum = base.layers.count + 1
-            let newLayer = AudioLayer(name: "Layer \(layerNum) (Harmony)", notes: notes)
+            let newLayer = AudioLayer(
+                name: "Layer \(layerNum) (Harmony)",
+                notes: notes,
+                audioURL: URL(fileURLWithPath: inputPath)
+            )
             base.layers.append(newLayer)
             
             // Apply scale restrictions and quantization to all layers
@@ -350,10 +383,15 @@ class AudioMemoViewModel: ObservableObject {
             
             withAnimation {
                 self.analysisProgress = 1.0
+                self.activeResult = base
                 self.state = .done(base)
             }
         } else {
-            let initialLayer = AudioLayer(name: "Layer 1 (Melody)", notes: notes)
+            let initialLayer = AudioLayer(
+                name: "Layer 1 (Melody)",
+                notes: notes,
+                audioURL: URL(fileURLWithPath: inputPath)
+            )
             var result = AnalysisResult(
                 bpm: bpm.rounded(),
                 key: keyInfo["name"] ?? "C",
@@ -369,12 +407,13 @@ class AudioMemoViewModel: ObservableObject {
 
             withAnimation {
                 self.analysisProgress = 1.0
+                self.activeResult = result
                 self.state = .done(result)
             }
         }
     }
 
-    // MARK: - MIDI Playback
+    // MARK: - MIDI & Audio Sync Playback
 
     func startPlayback(result: AnalysisResult) {
         stopPlayback()
@@ -394,6 +433,23 @@ class AudioMemoViewModel: ObservableObject {
             
             await MainActor.run {
                 self.statusMessage = ""
+                
+                // ── Prepare Audio Players for all active unmuted audio layers ──
+                self.audioPlayers.values.forEach { $0.stop() }
+                self.audioPlayers.removeAll()
+                
+                for layer in result.layers {
+                    if layer.isActive, !layer.isAudioMuted, let audioURL = layer.audioURL {
+                        do {
+                            let player = try AVAudioPlayer(contentsOf: audioURL)
+                            player.prepareToPlay()
+                            self.audioPlayers[layer.id] = player
+                        } catch {
+                            print("Failed to initialize audio player for layer \(layer.name): \(error)")
+                        }
+                    }
+                }
+                
                 guard FileManager.default.fileExists(atPath: result.outputPath) else {
                     self.isPlaying = false
                     return
@@ -402,11 +458,26 @@ class AudioMemoViewModel: ObservableObject {
                 do {
                     self.midiPlayer = try AVMIDIPlayer(contentsOf: midiURL, soundBankURL: nil)
                     self.midiPlayer?.prepareToPlay()
-                    self.midiPlayer?.play(nil)
                 } catch {
                     print("MIDI playback error: \(error)")
                     self.isPlaying = false
                     return
+                }
+                
+                // Seek players to current position if resuming
+                let currentPos = self.midiPlayer?.currentPosition ?? 0
+                for player in self.audioPlayers.values {
+                    player.currentTime = currentPos
+                }
+                
+                // Play MIDI
+                self.midiPlayer?.play(nil)
+                
+                // Play all audio players in sync
+                let hostTime = self.audioPlayers.values.first?.deviceCurrentTime ?? 0
+                let syncTime = hostTime + 0.05
+                for player in self.audioPlayers.values {
+                    player.play(atTime: syncTime)
                 }
                 
                 let ticksPerSecond = result.bpm / 60.0 * Double(result.ticksPerBeat)
@@ -438,6 +509,7 @@ class AudioMemoViewModel: ObservableObject {
 
     func pausePlayback() {
         midiPlayer?.stop()
+        audioPlayers.values.forEach { $0.pause() }
         playbackTimer?.cancel()
         isPlaying = false
     }
@@ -445,6 +517,7 @@ class AudioMemoViewModel: ObservableObject {
     func stopPlayback() {
         midiPlayer?.stop()
         midiPlayer?.currentPosition = 0
+        audioPlayers.values.forEach { $0.stop(); $0.currentTime = 0 }
         playbackTimer?.cancel()
         playbackTimer = nil
         isPlaying = false
@@ -747,10 +820,99 @@ class AudioMemoViewModel: ObservableObject {
         analysisTask?.cancel()
         isOverdubbing = false
         overdubBaseResult = nil
+        activeResult = nil
+        isEraserMode = false
         state = .idle
         analysisProgress = 0
         statusMessage = ""
         tapTimes = []
+    }
+
+    func deleteNote(noteId: UUID) {
+        guard var result = activeResult else { return }
+        for i in 0..<result.layers.count {
+            if let idx = result.layers[i].notes.firstIndex(where: { $0.id == noteId }) {
+                result.layers[i].notes.remove(at: idx)
+                break
+            }
+        }
+        updateNotesTicks(for: &result)
+        activeResult = result
+        
+        // Restart MIDI player dynamically to pick up notes deletion
+        if isPlaying {
+            let currentPos = midiPlayer?.currentPosition ?? 0
+            Task {
+                let success = await regenerateMIDIFile(for: result)
+                if success && isPlaying {
+                    await MainActor.run {
+                        do {
+                            let midiURL = URL(fileURLWithPath: result.outputPath)
+                            self.midiPlayer = try AVMIDIPlayer(contentsOf: midiURL, soundBankURL: nil)
+                            self.midiPlayer?.prepareToPlay()
+                            self.midiPlayer?.currentPosition = currentPos
+                            self.midiPlayer?.play(nil)
+                        } catch {
+                            print("Failed to restart MIDI player: \(error)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func toggleAudioMute(layerId: UUID) {
+        guard var result = activeResult else { return }
+        if let idx = result.layers.firstIndex(where: { $0.id == layerId }) {
+            result.layers[idx].isAudioMuted.toggle()
+            let isMuted = result.layers[idx].isAudioMuted
+            
+            if let player = audioPlayers[layerId] {
+                player.volume = isMuted ? 0.0 : 1.0
+            } else if !isMuted, let audioURL = result.layers[idx].audioURL {
+                do {
+                    let player = try AVAudioPlayer(contentsOf: audioURL)
+                    player.prepareToPlay()
+                    player.currentTime = midiPlayer?.currentPosition ?? 0
+                    audioPlayers[layerId] = player
+                    if isPlaying {
+                        player.play()
+                    }
+                } catch {
+                    print("Failed to start audio playback: \(error)")
+                }
+            }
+            activeResult = result
+        }
+    }
+
+    func toggleMidiMute(layerId: UUID) {
+        guard var result = activeResult else { return }
+        if let idx = result.layers.firstIndex(where: { $0.id == layerId }) {
+            result.layers[idx].isMidiMuted.toggle()
+            updateNotesTicks(for: &result)
+            activeResult = result
+            
+            if isPlaying {
+                let currentPos = midiPlayer?.currentPosition ?? 0
+                Task {
+                    let success = await regenerateMIDIFile(for: result)
+                    if success && isPlaying {
+                        await MainActor.run {
+                            do {
+                                let midiURL = URL(fileURLWithPath: result.outputPath)
+                                self.midiPlayer = try AVMIDIPlayer(contentsOf: midiURL, soundBankURL: nil)
+                                self.midiPlayer?.prepareToPlay()
+                                self.midiPlayer?.currentPosition = currentPos
+                                self.midiPlayer?.play(nil)
+                            } catch {
+                                print("Failed to restart MIDI player: \(error)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Path Resolution
